@@ -63,13 +63,13 @@ def profiles_ne_te_ti(shots, times=(0.8, 1.0, 1.2), x="rho", quantities=("ne", "
 
     def cx(s):
         xv = s["charge_exchange/rho"].T
-        return xv, inside(xv, s["charge_exchange/Ti/data"].T), \
-               inside(xv, s["charge_exchange/Ti/error"].T)
+        return xv, inside(xv, s["charge_exchange/t_i/data"].T), \
+               inside(xv, s["charge_exchange/t_i/error"].T)
 
     avail = {"ne": {"label": r"$n_e$ [$10^{19}$ m$^{-3}$]",
-                    "get": ts("thomson_scattering/ne", "thomson_scattering/dne"), "scale": 1e-19},
+                    "get": ts("thomson_scattering/n_e/data", "thomson_scattering/n_e/error"), "scale": 1e-19},
              "te": {"label": r"$T_e$ [eV]",
-                    "get": ts("thomson_scattering/te", "thomson_scattering/dte")}}
+                    "get": ts("thomson_scattering/t_e/data", "thomson_scattering/t_e/error")}}
     if x == "rho":
         avail["ti"] = {"label": r"$T_i$ [eV]", "get": cx}
     rows = [avail[q] for q in quantities if q in avail]
@@ -143,7 +143,7 @@ def lp_target_profiles(shots, times=(0.8, 1.0, 1.2), target="outer",
                     y[y < te_range[0]] = np.nan
                 if te_range[1] is not None:
                     y[y > te_range[1]] = np.nan
-            return s[base + xp].T * xs, y.T, None, s["langmuir_probes/t"]
+            return s[base + xp].T * xs, y.T, None, s["langmuir_probes/time"]
         return g
 
     rows = []
@@ -173,14 +173,15 @@ def lp_target_profiles(shots, times=(0.8, 1.0, 1.2), target="outer",
 # ---------------------------------------------------------------------------
 # MANTIS maps
 # ---------------------------------------------------------------------------
-def mantis_maps(shots, times=(0.8, 1.0, 1.2), camera="CIII_cam1", vmax=None, log=False, **kw):
+def mantis_maps(shots, times=(0.8, 1.0, 1.2), camera="camera_1", line="CIII", vmax=None, log=False, **kw):
     """Reconstructed emissivity maps, one row per shot, with the LCFS and wall."""
     base = f"camera_visible/{camera}/"
+    ln = base + f"spectral_line/{line}/"
 
     def getter(s):
         return {"r_values": s[base + "grid/r_values"], "z_values": s[base + "grid/z_values"],
-                "values": s[base + "emi"]}
-    return pt.map_grid(shots, getter, times, label=f"{camera} emissivity", vmax=vmax, log=log, **kw)
+                "values": s[ln + "emissivity"]}
+    return pt.map_grid(shots, getter, times, label=f"{camera} {line} emissivity", vmax=vmax, log=log, **kw)
 
 
 # ---------------------------------------------------------------------------
@@ -189,21 +190,21 @@ def mantis_maps(shots, times=(0.8, 1.0, 1.2), camera="CIII_cam1", vmax=None, log
 def upstream_vs_time(shots, color_by="auto", t_range=(0.6, 1.6), err_style="bar",
                      capsize=pt.CAPSIZE):
     """Upstream ne_u and Te_u against time (with errors) for all shots."""
-    items = [("thomson_scattering/separatrix/ne", r"$n_{e,u}$ [$10^{19}$ m$^{-3}$]", 1e-19,
-              "thomson_scattering/separatrix/dne"),
-             ("thomson_scattering/separatrix/te", r"$T_{e,u}$ [eV]", 1, "thomson_scattering/separatrix/dte")]
+    items = [("thomson_scattering/separatrix_data/n_e/data", r"$n_{e,u}$ [$10^{19}$ m$^{-3}$]", 1e-19,
+              "thomson_scattering/separatrix_data/n_e/error"),
+             ("thomson_scattering/separatrix_data/t_e/data", r"$T_{e,u}$ [eV]", 1, "thomson_scattering/separatrix_data/t_e/error")]
     return pt.time_traces(shots, items, t_range=t_range, color_by=color_by, err_style=err_style,
                           capsize=capsize)
 
 
-def upstream_vs_pressure(shots, pressure="barometry/barometer/pressure_div",
+def upstream_vs_pressure(shots, pressure="barometry/baratron_gauges/divertor/pressure",
                          xlabel="divertor pressure (baratron)", color_by="auto",
                          t_range=(0.6, 1.6), err_style="bar", capsize=pt.CAPSIZE):
     """ne_u and Te_u against the divertor baratron pressure (scatter, markers only)."""
     fig, axes = plt.subplots(1, 2, figsize=(9, 4))
     for ax, (q, dq, lab, sc) in zip(axes, [
-            ("separatrix/ne", "separatrix/dne", r"$n_{e,u}$ [$10^{19}$ m$^{-3}$]", 1e-19),
-            ("separatrix/te", "separatrix/dte", r"$T_{e,u}$ [eV]", 1)]):
+            ("separatrix_data/n_e/data", "separatrix_data/n_e/error", r"$n_{e,u}$ [$10^{19}$ m$^{-3}$]", 1e-19),
+            ("separatrix_data/t_e/data", "separatrix_data/t_e/error", r"$T_{e,u}$ [eV]", 1)]):
         pt.xy_plot(shots, lambda s: s[pressure],
                    lambda s, q=q, sc=sc: s["thomson_scattering/" + q] * sc,
                    xlabel, lab, yerr_get=lambda s, d=dq, sc=sc: s["thomson_scattering/" + d] * sc,
@@ -246,7 +247,7 @@ def plot_geometry(shots, layers=GEOMETRY_LAYERS, with_equilibrium=True, t=1.0):
 
         if "fir" in layers and s.has("interferometer/line_of_sight/first_point/r"):
             p = "interferometer/line_of_sight/"
-            ok = s["interferometer/ch_ok"].astype(bool)
+            ok = s["interferometer/validity"].astype(bool)
             for good in (True, False):
                 m = ok == good
                 if m.any():
@@ -268,12 +269,12 @@ def plot_geometry(shots, layers=GEOMETRY_LAYERS, with_equilibrium=True, t=1.0):
             points("bolo aperture", s[p + "aperture/r"], s[p + "aperture/z"], "darkgreen", ".", 10)
         if "gauges" in layers:
             # each geometry entry is the outline of the port the gauge is connected to
-            for grp, col in (("barometer", "tab:purple"), ("pressure_gauges", "tab:brown")):
-                base = f"barometry/{grp}/position/"
+            for grp, col in (("baratron_gauges", "tab:purple"), ("pressure_gauges", "tab:brown")):
+                base = f"barometry/{grp}/"
                 found = False
-                for nm in ("mic", "top", "bot", "div"):
-                    if s.has(base + nm + "/r"):
-                        xy = np.column_stack([s[base + nm + "/r"], s[base + nm + "/z"]])
+                for nm in ("main_chamber_lfs", "roof_lfs", "floor_lfs", "divertor", "turbo_pump"):
+                    if s.has(base + nm + "/position/r"):
+                        xy = np.column_stack([s[base + nm + "/position/r"], s[base + nm + "/position/z"]])
                         ax.add_patch(plt.Polygon(xy, closed=True, fc=col, ec=col, alpha=0.55,
                                                  lw=0.8, zorder=4))
                         ax.annotate(nm, xy.mean(axis=0), fontsize=6, color=col,
@@ -309,6 +310,9 @@ def plot_wall(shots, **kw):
 # ---------------------------------------------------------------------------
 # Geometry of all diagnostics
 # ---------------------------------------------------------------------------
+IR_GROUP = {"HIR": "horizontal_camera", "VIR": "vertical_camera"}   # TCV camera -> camera_ir group
+
+
 def _rz(s, base):
     return s[base + "/r"], s[base + "/z"]
 
@@ -326,9 +330,9 @@ def _valves(s):
     if s.has("gas_injection"):
         with h5py.File(s.path, "r") as f:
             for n, v in f["gas_injection/valve"].items():
-                a = v["exit_position"].attrs if "exit_position" in v else {}
-                if "r" in a:
-                    out.append((n, float(a["r"]), float(a["z"])))
+                p = v["exit_position"] if "exit_position" in v else {}
+                if "r" in p:
+                    out.append((n, float(p["r"][0]), float(p["z"][0])))
     return out
 
 
@@ -341,6 +345,24 @@ def _geometry_layers(s):
     def seg(base, **st):
         return lambda ax, c: ax.add_collection(LineCollection(_segments(s, base), colors=c, **st))
 
+    def dss_los(**st):
+        """Lines of sight of the DSS systems (drawn once per distinct geometry)."""
+        def draw(ax, c):
+            seen, art = [], None
+            for base in _dss_systems(s):
+                p = base + "line_of_sight"
+                if not s.has(p + "/first_point/r"):
+                    continue
+                seg_ = _segments(s, p)
+                if any(np.array_equal(seg_, o) for o in seen):
+                    continue
+                seen.append(seg_)
+                art = ax.add_collection(LineCollection(seg_, colors=c, **st))
+            if art is None:
+                raise Unavailable("no DSS line of sight")
+            return art
+        return draw
+
     def line(base, **st):
         return lambda ax, c: ax.plot(*_rz(s, base), color=c, **st)[0]
 
@@ -351,14 +373,14 @@ def _geometry_layers(s):
         only where it is inside the vessel (clipped to the inner vessel contour; the
         detector itself is not drawn)."""
         def draw(ax, c):
-            r, z = _rz(s, f"camera_ir/{cam}")
+            r, z = _rz(s, f"camera_ir/{IR_GROUP[cam]}")
             art = ax.plot(r, z, color=c, **st)[0]
-            if s.has(f"camera_ir/{cam}/port/outline/r"):
-                pr, pz = _rz(s, f"camera_ir/{cam}/port/outline")
+            if s.has(f"camera_ir/{IR_GROUP[cam]}/port/outline/r"):
+                pr, pz = _rz(s, f"camera_ir/{IR_GROUP[cam]}/port/outline")
                 ax.add_patch(plt.Polygon(np.column_stack([pr, pz]), closed=True, fc=c, ec=c,
                                          alpha=0.5, lw=1.2))
-            if s.has(f"camera_ir/{cam}/detector/r"):
-                dr, dz = (float(v[0]) for v in _rz(s, f"camera_ir/{cam}/detector"))
+            if s.has(f"camera_ir/{IR_GROUP[cam]}/detector/r"):
+                dr, dz = (float(v[0]) for v in _rz(s, f"camera_ir/{IR_GROUP[cam]}/detector"))
                 ok = np.isfinite(r) & np.isfinite(z)
                 if ok.sum() >= 2:                                  # first / last valid target point
                     ends = np.array([[r[ok][0], z[ok][0]], [r[ok][-1], z[ok][-1]]])
@@ -377,11 +399,11 @@ def _geometry_layers(s):
         """Gauge ports: closed contour (edge) filled with a transparent colour, no markers."""
         def draw(ax, c):
             patches = []
-            for pos in ("bot", "div", "mic", "top"):
-                r, z = _rz(s, f"barometry/{grp}/position/{pos}")
+            for pos in ("floor_lfs", "divertor", "main_chamber_lfs", "roof_lfs"):
+                r, z = _rz(s, f"barometry/{grp}/{pos}/position")
                 patches.append(ax.add_patch(plt.Polygon(np.column_stack([r, z]), closed=True,
                                                         fc=c, ec=c, alpha=0.5, lw=1.2, **st)))
-                up = z.mean() > 0 or pos == "mic"
+                up = z.mean() > 0 or pos == "main_chamber_lfs"
                 ax.annotate(pos, (r.mean(), z.mean()), fontsize=7, color=c,
                             xytext=(6, 6 if up else -10), textcoords="offset points",
                             bbox=dict(fc="w", ec="none", alpha=0.7, pad=0.5))
@@ -398,7 +420,7 @@ def _geometry_layers(s):
         return art
 
     def mantis(ax, c):
-        b = "camera_visible/CIII_cam1/grid/"
+        b = "camera_visible/camera_1/grid/"
         r, z = s[b + "r_values"], s[b + "z_values"]
         return ax.add_patch(plt.Rectangle((np.nanmin(r), np.nanmin(z)), np.nanmax(r) - np.nanmin(r),
                                           np.nanmax(z) - np.nanmin(z), fill=False, ec=c, ls="--",
@@ -411,8 +433,7 @@ def _geometry_layers(s):
          seg("interferometer/line_of_sight", lw=1.2)),
         ("bolometer LOS", "bolometer", "tab:blue",
          seg("bolometer/line_of_sight", lw=0.3, alpha=0.5)),
-        ("DSS LOS", "spectrometer_visible", "tab:orange",
-         seg("spectrometer_visible/line_of_sight", lw=0.8)),
+        ("DSS LOS", "spectrometer_visible", "tab:orange", dss_los(lw=0.8)),
         ("LP outer target", "langmuir_probes", "tab:purple",
          pts("langmuir_probes/outer_target/position", marker="o", ms=3, zorder=4)),
         ("LP inner target", "langmuir_probes", "tab:pink",
@@ -567,13 +588,13 @@ def power_balance_vs_density(shots, x="necore", color_by="auto", t_range=(0.6, 1
     for s in shots:
         c = s.color(color_by)
         try:
-            xv = s.t if x == "t" else s["thomson_scattering/av_dens"] * 1e-19
+            xv = s.t if x == "t" else s["thomson_scattering/n_e_average_inside_lcfs"] * 1e-19
         except Unavailable as ex:
             pt._warn(s, "TS line-average density", ex)
             continue
         m = (s.t >= t_range[0]) & (s.t <= t_range[1])
         for get, kw in ((lambda: heating_total(s), dict(marker=s.marker, color=c)),
-                        (lambda: s["camera_ir/HIR/power"] + s["camera_ir/VIR/power"],
+                        (lambda: s["camera_ir/horizontal_camera/total_power"] + s["camera_ir/vertical_camera/total_power"],
                          dict(marker=s.marker, facecolors="none", edgecolors=c)),
                         (lambda: s["bolometer/power_tot"], dict(marker="x", color=c))):
             try:
@@ -581,7 +602,7 @@ def power_balance_vs_density(shots, x="necore", color_by="auto", t_range=(0.6, 1
             except Unavailable as ex:
                 pt._warn(s, "power", ex)
         try:                                           # output: targets + total radiation
-            out = (s["camera_ir/HIR/power"] + s["camera_ir/VIR/power"] + s["bolometer/power_tot"]) * 1e-3
+            out = (s["camera_ir/horizontal_camera/total_power"] + s["camera_ir/vertical_camera/total_power"] + s["bolometer/power_tot"]) * 1e-3
             ok = m & np.isfinite(xv) & np.isfinite(out)
             ax.plot(xv[ok], out[ok], color=c, ls="--", lw=1)
         except Unavailable as ex:
@@ -609,8 +630,8 @@ def vir_vs_hir(shots, color_by="auto", t_range=(0.6, 1.6)):
     """Power on the outer target (IR VIR) against the inner target (IR HIR) [kW];
     first / last frame labelled with their time; dashed line VIR = HIR."""
     fig, ax = plt.subplots(figsize=(5, 4.5))
-    pt.xy_plot(shots, lambda s: s["camera_ir/HIR/power"] * 1e-3,
-               lambda s: s["camera_ir/VIR/power"] * 1e-3, "inner target, IR HIR [kW]",
+    pt.xy_plot(shots, lambda s: s["camera_ir/horizontal_camera/total_power"] * 1e-3,
+               lambda s: s["camera_ir/vertical_camera/total_power"] * 1e-3, "inner target, IR HIR [kW]",
                "outer target, IR VIR [kW]", t_range=t_range, color_by=color_by, ax=ax)
     lim = [min(ax.get_xlim()[0], ax.get_ylim()[0]), max(ax.get_xlim()[1], ax.get_ylim()[1])]
     ax.plot(lim, lim, "k--", lw=0.8, zorder=1)
@@ -632,8 +653,8 @@ def ir_qperp_profiles(shots, times=(0.8, 1.0, 1.2), targets=("HIR", "VIR"), colo
 
     def getter(cam):
         def g(s):
-            q = s[f"camera_ir/{cam}/qperp"]                      # (position, t)
-            d = s[f"camera_ir/{cam}/distance_separatrix_midplane"]
+            q = s[f"camera_ir/{IR_GROUP[cam]}/power_flux_perpendicular"]                      # (position, t)
+            d = s[f"camera_ir/{IR_GROUP[cam]}/distance_separatrix_midplane"]
             return d.T * 1e3, q.T, None
         return g
 
@@ -656,6 +677,256 @@ def ir_qperp_profiles(shots, times=(0.8, 1.0, 1.2), targets=("HIR", "VIR"), colo
     return pt.profile_grid(shots, rows, times, r"$R-R_{sep}$ midplane [mm]", color_by=color_by, **kw)
 
 
+def lp_vs_ir_qperp(shot, times=(0.7, 0.8, 0.9), ir_window=0.005, targets=("inner", "outer")):
+    """q_perp [MW/m^2] from the Langmuir probes (`Pperp` = gamma*Te*jsat*|sin(angle)|, native 10 ms
+    samples, nearest sample to each time) and from the IR cameras (median and 16-84 % range over
+    +-`ir_window` [s] around the same sample time, which smooths the ELMs), against distance to the
+    separatrix at the midplane [mm]. One row per target, one column per time."""
+    cams = {"inner": "HIR", "outer": "VIR"}
+    fig, axes = plt.subplots(len(targets), len(times), sharex=True, squeeze=False,
+                             figsize=(3.6 * len(times) + 0.6, 2.8 * len(targets) + 0.6))
+    tl = shot["langmuir_probes/time"]
+    for i, tg in enumerate(targets):
+        base, cam = f"langmuir_probes/{tg}_target/", f"camera_ir/{IR_GROUP[cams[tg]]}/"
+        P = shot[base + "Pperp"] * IR_QPERP_SCALE
+        xl = shot[base + "distance_separatrix_midplane"] * 1e3
+        Q, xi, ti = shot[cam + "power_flux_perpendicular"] * IR_QPERP_SCALE, shot[cam + "distance_separatrix_midplane"] * 1e3, shot.t_of(cam + "power_flux_perpendicular")
+        for j, t in enumerate(times):
+            ax = axes[i, j]
+            k = int(np.argmin(abs(tl - t)))
+            tk = tl[k]
+            sel = abs(ti - tk) <= max(ir_window, 0.5 * np.median(np.diff(ti)))   # at least the nearest frame
+            lo, med, hi = np.nanpercentile(Q[:, sel], [16, 50, 84], axis=1)
+            x = np.nanmedian(xi[:, sel], axis=1)
+            o = np.argsort(x)
+            ax.fill_between(x[o], lo[o], hi[o], color="C0", alpha=0.25, lw=0)
+            ax.plot(x[o], med[o], "-", color="C0", lw=1.2, label="IR (median, 16-84 %)")
+            ax.plot(xl[:, k], P[:, k], "s", color="C3", ms=3.5, label=r"LP ($P_\perp$)")
+            ax.axhline(0, color="k", lw=0.5)
+            ax.set_title(f"{cams[tg]} {tg}   t = {tk:.2f} s", fontsize=9)
+            ax.grid(alpha=0.3)
+            if j == 0:
+                ax.set_ylabel(r"$q_\perp$ [MW m$^{-2}$]")
+            if i == len(targets) - 1:
+                ax.set_xlabel(r"$R-R_{sep}$ midplane [mm]")
+    axes[0, -1].legend(fontsize=7, frameon=False)
+    fig.suptitle(f"#{shot.shot}  LP vs IR $q_\\perp$", fontsize=10)
+    fig.tight_layout()
+    return fig, axes
+
+
+def ir_qperp_interelm(shots, times=(0.7, 0.8, 0.9), window=0.015, excl=(0.001, 0.003),
+                      targets=("HIR", "VIR"), compare_all=True):
+    """Inter-ELM q_perp [MW/m^2] profiles from the IR cameras vs distance to the separatrix at the
+    midplane [mm]; rows = target, columns = time, shots overlaid.
+    Frames within [t_elm - excl[0], t_elm + excl[1]] of any ELM (`shot.elm_times`) are removed; the
+    profile is the median (line) and 16-84 % range (band) of the remaining frames within
+    +-`window` [s] of each time. compare_all: dashed line = median of all frames in the window
+    (ELMs included). The IR ELM spike lasts ~1 ms and peaks ~1 ms after the stored ELM time."""
+    names = {"HIR": "inner target (HIR)", "VIR": "outer target (VIR)"}
+    fig, axes = plt.subplots(len(targets), len(times), sharex=True, squeeze=False,
+                             figsize=(3.6 * len(times) + 0.6, 2.8 * len(targets) + 0.6))
+    for i, cam in enumerate(targets):
+        for sh_i, s in enumerate(shots):
+            q = s[f"camera_ir/{IR_GROUP[cam]}/power_flux_perpendicular"] * IR_QPERP_SCALE
+            x = s[f"camera_ir/{IR_GROUP[cam]}/distance_separatrix_midplane"] * 1e3
+            t = s.t_of(f"camera_ir/{IR_GROUP[cam]}/power_flux_perpendicular")
+            te = np.asarray(s.elm_times, float)
+            dt = t[:, None] - te[None, :]                                   # time since each ELM
+            elm = (((dt >= -excl[0]) & (dt <= excl[1])).any(axis=1)) if te.size else np.zeros(t.size, bool)
+            for j, t0 in enumerate(times):
+                ax = axes[i, j]
+                w = abs(t - t0) <= window
+                keep = w & ~elm
+                if keep.sum() == 0:
+                    continue
+                xm = np.nanmedian(x[:, keep], axis=1)
+                o = np.argsort(xm)
+                lo, med, hi = np.nanpercentile(q[:, keep], [16, 50, 84], axis=1)
+                c = f"C{sh_i}"
+                ax.fill_between(xm[o], lo[o], hi[o], color=c, alpha=0.2, lw=0)
+                ax.plot(xm[o], med[o], "-", color=c, lw=1.3, label=f"#{s.shot} inter-ELM")
+                if compare_all:
+                    ax.plot(xm[o], np.nanmedian(q[:, w], axis=1)[o], "--", color=c, lw=0.8, alpha=0.7,
+                            label=f"#{s.shot} all frames")
+                ax.set_title(f"{cam}   t = {t0:.2f} s", fontsize=9)
+        for j in range(len(times)):
+            ax = axes[i, j]
+            ax.axhline(0, color="k", lw=0.5)
+            ax.grid(alpha=0.3)
+            if j == 0:
+                ax.set_ylabel(names.get(cam, cam) + "\n" + r"$q_\perp$ [MW m$^{-2}$]")
+            if i == len(targets) - 1:
+                ax.set_xlabel(r"$R-R_{sep}$ midplane [mm]")
+    axes[0, -1].legend(fontsize=7, frameon=False)
+    fig.suptitle(f"IR inter-ELM $q_\\perp$  (ELM masked -{excl[0]*1e3:g}/+{excl[1]*1e3:g} ms, "
+                 f"median of $\\pm${window*1e3:g} ms)", fontsize=10)
+    fig.tight_layout()
+    return fig, axes
+
+
+def ir_power_proxy(s, cam="VIR"):
+    """(t, P): integral of the IR q_perp [MW/m^2] over the midplane-mapped distance [mm] in each frame
+    (not a real power: no R weighting / flux expansion). Used to detect the ELMs on the target."""
+    q = s[f"camera_ir/{IR_GROUP[cam]}/power_flux_perpendicular"] * IR_QPERP_SCALE
+    x = s[f"camera_ir/{IR_GROUP[cam]}/distance_separatrix_midplane"] * 1e3
+    t = s.t_of(f"camera_ir/{IR_GROUP[cam]}/power_flux_perpendicular")
+    P = np.full(t.size, np.nan)
+    for n in range(t.size):
+        ok = np.isfinite(q[:, n]) & np.isfinite(x[:, n])
+        if ok.sum() > 2:
+            o = np.argsort(x[ok, n])
+            P[n] = np.trapz(q[ok, n][o], x[ok, n][o])
+    return t, P
+
+
+def ir_elm_peaks(s, cam="VIR", factor=5.0, min_gap=0.003):
+    """ELM times [s] detected on the target itself: local maxima of the IR power proxy above `factor` x
+    its running median (baseline), at least `min_gap` [s] apart. The `elm_times` stored in the file
+    come from several diagnostics and include detections that do not show on the IR."""
+    from scipy.signal import find_peaks
+    from scipy.ndimage import median_filter
+    t, P = ir_power_proxy(s, cam)
+    P0 = np.nan_to_num(P)
+    base = median_filter(P0, size=max(3, int(0.03 / np.median(np.diff(t)))), mode="nearest")
+    pk, _ = find_peaks(P0, height=factor * np.maximum(base, 1.0),
+                       distance=max(1, int(min_gap / np.median(np.diff(t)))))
+    return t[pk]
+
+
+def ir_qperp_interelm_average(shots, t_range=(0.9, 1.0), cam="VIR", excl=(0.0005, 0.003),
+                              elm_window=(0.0003, 0.0007), dx=0.5, compare_all=True, elm_cam="VIR", ax=None):
+    """Statistical inter-ELM average of the IR q_perp profile [MW/m^2] of one camera over `t_range`.
+    ELMs are detected on the IR power of camera `elm_cam` (ir_elm_peaks). Frames within [t_peak - excl[0],
+    t_peak + excl[1]] are dropped; each remaining frame is interpolated on a common grid of the
+    distance to the separatrix at the midplane (step `dx` [mm]; the strike point moves with the
+    equilibrium), then the mean (line), standard deviation (light band) and standard error (dark band)
+    over frames are drawn. Dashed: mean over the ELM peak frames (t_peak -elm_window[0] ..
+    +elm_window[1]); dotted (compare_all): mean over all frames."""
+    if ax is None:
+        fig, ax = plt.subplots(figsize=(7, 4.4))
+    else:
+        fig = ax.figure
+    for k, s in enumerate(shots):
+        q = s[f"camera_ir/{IR_GROUP[cam]}/power_flux_perpendicular"] * IR_QPERP_SCALE
+        x = s[f"camera_ir/{IR_GROUP[cam]}/distance_separatrix_midplane"] * 1e3
+        t = s.t_of(f"camera_ir/{IR_GROUP[cam]}/power_flux_perpendicular")
+        te = ir_elm_peaks(s, elm_cam)          # ELMs detected on `elm_cam` (VIR: cleaner than HIR)
+        dt = t[:, None] - te[None, :]
+        elm = ((dt >= -excl[0]) & (dt <= excl[1])).any(axis=1)
+        pkf = ((dt >= -elm_window[0]) & (dt <= elm_window[1])).any(axis=1)
+        win = (t >= t_range[0]) & (t <= t_range[1])
+        grid = np.arange(np.floor(np.nanmin(x[:, win])), np.nanmax(x[:, win]), dx)
+
+        def on_grid(frames):
+            out = np.full((frames.size, grid.size), np.nan)
+            for n, f in enumerate(frames):
+                ok = np.isfinite(x[:, f]) & np.isfinite(q[:, f])
+                o = np.argsort(x[ok, f])
+                if ok.sum() > 2:
+                    out[n] = np.interp(grid, x[ok, f][o], q[ok, f][o], left=np.nan, right=np.nan)
+            return out
+
+        keep = np.flatnonzero(win & ~elm)
+        Q = on_grid(keep)
+        n = np.sum(np.isfinite(Q), axis=0)
+        mean, std = np.nanmean(Q, axis=0), np.nanstd(Q, axis=0)
+        sem = std / np.sqrt(np.maximum(n, 1))
+        good = n >= 10
+        c = f"C{k}"
+        nel = int(np.sum((te >= t_range[0]) & (te <= t_range[1])))
+        ax.fill_between(grid[good], (mean - std)[good], (mean + std)[good], color=c, alpha=0.15, lw=0)
+        ax.fill_between(grid[good], (mean - sem)[good], (mean + sem)[good], color=c, alpha=0.35, lw=0)
+        ax.plot(grid[good], mean[good], "-", color=c, lw=1.5,
+                label=f"#{s.shot} inter-ELM ({keep.size}/{int(win.sum())} frames, {nel} ELMs)")
+        Qe = on_grid(np.flatnonzero(win & pkf))
+        ax.plot(grid[good], np.nanmean(Qe, axis=0)[good], "--", color=c, lw=1.0,
+                label=f"#{s.shot} ELM peak ({Qe.shape[0]} frames)")
+        if compare_all:
+            ax.plot(grid[good], np.nanmean(on_grid(np.flatnonzero(win)), axis=0)[good], ":", color=c,
+                    lw=1.0, label=f"#{s.shot} all frames")
+    ax.axhline(0, color="k", lw=0.5)
+    ax.grid(alpha=0.3)
+    ax.set_xlabel(r"$R-R_{sep}$ midplane [mm]")
+    ax.set_ylabel(r"$q_\perp$ [MW m$^{-2}$]")
+    ax.set_title(f"{cam} inter-ELM mean, {t_range[0]}-{t_range[1]} s  (ELMs from IR power, masked "
+                 f"-{excl[0]*1e3:g}/+{excl[1]*1e3:g} ms; band $\\pm1\\sigma$, dark s.e.m.)", fontsize=9)
+    ax.legend(fontsize=7, frameon=False)
+    fig.tight_layout()
+    return fig, ax
+
+def lp_jsat_interelm_average(shot, t_range=(0.9, 1.0), targets=("outer", "inner"), elm_cam="VIR",
+                             excl=(0.0005, 0.004), elm_window=(0.0003, 0.0007), dx=1.0, perp=True, axes=None):
+    """Statistical inter-ELM average of the Langmuir-probe ion saturation current density [kA/m^2]
+    against the distance to the separatrix at the midplane [mm], one panel per target.
+    Uses the fast probe data (`langmuir_probes/<target>_target/fast/j_i_saturation`, 0.1 ms grid). The
+    probe positions (10 ms samples) are interpolated in time on the fast grid. ELMs are the IR power peaks
+    (ir_elm_peaks, camera `elm_cam`); frames within [t_peak - excl[0], t_peak + excl[1]] are dropped
+    (the Jsat tail after an ELM is longer than the IR one). Each frame is interpolated on a common grid
+    (step `dx` [mm]); lines = mean over inter-ELM frames, light band +-1 sigma, dark band s.e.m.;
+    dashed = mean over the ELM peak frames (t_peak -elm_window[0] .. +elm_window[1]); dotted = all frames.
+    perp=True: the stored j_i_saturation is parallel to B; it is projected on the target normal with
+    |sin(b_field_angle)| (angle in degrees, 10 ms samples interpolated in time), as in the stored Pperp.
+    perp=False: parallel j_sat as stored."""
+    if axes is None:
+        fig, axes = plt.subplots(1, len(targets), figsize=(5.2 * len(targets), 4.2), squeeze=False)
+        axes = axes[0]
+    else:
+        fig = axes[0].figure
+    te = ir_elm_peaks(shot, elm_cam)
+    for ax, tg in zip(axes, targets):
+        base = f"langmuir_probes/{tg}_target/"
+        J = shot[base + "fast/j_i_saturation"] * 1e-3                       # (probe, t) kA/m^2
+        t = shot.t_of(base + "fast/j_i_saturation")
+        ts = shot["langmuir_probes/time"]
+        ds = shot[base + "distance_separatrix_midplane"] * 1e3              # (probe, 10 ms samples)
+        x = np.array([np.interp(t, ts, d) for d in ds])                     # (probe, t)
+        J = np.where(J > 0, J, np.nan)
+        if perp:
+            ang = np.array([np.interp(t, ts, a) for a in shot[base + "b_field_angle"]])   # deg
+            J = J * np.abs(np.sin(np.deg2rad(ang)))
+        dt = t[:, None] - te[None, :]
+        elm = ((dt >= -excl[0]) & (dt <= excl[1])).any(axis=1)
+        pkf = ((dt >= -elm_window[0]) & (dt <= elm_window[1])).any(axis=1)
+        win = (t >= t_range[0]) & (t <= t_range[1])
+        grid = np.arange(np.floor(np.nanmin(x[:, win])), np.nanmax(x[:, win]), dx)
+
+        def on_grid(frames):
+            out = np.full((frames.size, grid.size), np.nan)
+            for n, f in enumerate(frames):
+                ok = np.isfinite(x[:, f]) & np.isfinite(J[:, f])
+                o = np.argsort(x[ok, f])
+                if ok.sum() > 2:
+                    out[n] = np.interp(grid, x[ok, f][o], J[ok, f][o], left=np.nan, right=np.nan)
+            return out
+
+        keep = np.flatnonzero(win & ~elm)
+        Q = on_grid(keep)
+        n = np.sum(np.isfinite(Q), axis=0)
+        mean, std = np.nanmean(Q, axis=0), np.nanstd(Q, axis=0)
+        sem = std / np.sqrt(np.maximum(n, 1))
+        good = n >= 10
+        ax.fill_between(grid[good], (mean - std)[good], (mean + std)[good], color="C0", alpha=0.15, lw=0)
+        ax.fill_between(grid[good], (mean - sem)[good], (mean + sem)[good], color="C0", alpha=0.35, lw=0)
+        ax.plot(grid[good], mean[good], "-", color="C0", lw=1.5,
+                label=f"inter-ELM ({keep.size}/{int(win.sum())} frames)")
+        Qe = on_grid(np.flatnonzero(win & pkf))
+        ax.plot(grid[good], np.nanmean(Qe, axis=0)[good], "--", color="C3", lw=1.0,
+                label=f"ELM peak ({Qe.shape[0]} frames)")
+        ax.plot(grid[good], np.nanmean(on_grid(np.flatnonzero(win)), axis=0)[good], ":", color="k",
+                lw=1.0, label="all frames")
+        ax.grid(alpha=0.3)
+        ax.set_xlabel(r"$R-R_{sep}$ midplane [mm]")
+        ax.set_title(f"{tg} target", fontsize=9)
+    axes[0].set_ylabel(r"$j_{sat,\perp}$ [kA m$^{-2}$]" if perp else r"$j_{sat,\parallel}$ [kA m$^{-2}$]")
+    axes[0].legend(fontsize=7, frameon=False)
+    fig.suptitle(f"#{shot.shot} Langmuir probes, inter-ELM $j_{{sat,{"\\perp" if perp else "\\parallel"}}}$, {t_range[0]}-{t_range[1]} s  "
+                 f"(ELMs from IR power, masked -{excl[0]*1e3:g}/+{excl[1]*1e3:g} ms; "
+                 f"band $\\pm1\\sigma$, dark s.e.m.)", fontsize=9)
+    fig.tight_layout()
+    return fig, axes
+
+
 # ---------------------------------------------------------------------------
 # DSS divertor spectroscopy
 # ---------------------------------------------------------------------------
@@ -667,17 +938,27 @@ DSS_LINES = {   # name in the database -> (label, scale)
 }
 
 
-def _dss_base(s, line):
-    """Path of the DSS system (spectrometer_visible/sys<N>) that holds `line`."""
+def _dss_systems(s):
+    """Paths (spectrometer_visible/system_<N>/) of the DSS systems of the shot, in numeric order."""
     if not s.diagnostics.get("spectrometer_visible", False):
         raise Unavailable(f"shot {s.shot}: DSS not available")
     with h5py.File(s.path, "r") as f:
-        systems = sorted((k for k in f["spectrometer_visible"] if k.startswith("sys")),
-                         key=lambda k: int(k[3:]))
-    for sysn in systems:
-        base = f"spectrometer_visible/{sysn}/"
-        if s.has(base + line):
-            return base
+        systems = sorted((k for k in f["spectrometer_visible"] if k.startswith("system_")),
+                         key=lambda k: int(k[7:]))
+    return [f"spectrometer_visible/{k}/" for k in systems]
+
+
+def _dss_paths(s, line):
+    """(system path, data path, error path or None) of the first DSS system that holds `line`. 'Ti' is the
+    ion temperature t_i of the CIII triplet; the other lines give their emissivity."""
+    for base in _dss_systems(s):
+        if line == "Ti":
+            d = base + "spectral_line/CIII_trip/t_i/data"
+            e = base + "spectral_line/CIII_trip/t_i/error"
+        else:
+            d, e = base + f"spectral_line/{line}/emissivity", None
+        if s.has(d):
+            return base, d, (e if e and s.has(e) else None)
     raise Unavailable(f"shot {s.shot}: DSS line '{line}' not available")
 
 
@@ -700,11 +981,11 @@ def dss_profiles(shots, times=(0.8, 1.0, 1.2), lines=("CII_6582", "CIII_trip", "
 
     def getter(line):
         def g(s):
-            base = _dss_base(s, line)
-            y = s[base + line].T                                     # (t, channel)
+            base, dpath, epath = _dss_paths(s, line)
+            y = s[dpath].T                                           # (t, channel)
             xv = np.broadcast_to(np.arange(1, y.shape[1] + 1), y.shape) if x == "channel" \
                 else s[base + x].T
-            e = s[base + "Ti_err"].T if line == "Ti" and s.has(base + "Ti_err") else None
+            e = s[epath].T if epath else None
             return xv, y, e
         return g
 
@@ -715,10 +996,10 @@ def dss_profiles(shots, times=(0.8, 1.0, 1.2), lines=("CII_6582", "CIII_trip", "
 
 DSS_X = {   # name -> (path, scale, label)
     "t": (None, 1, "t [s]"),
-    "nesep": ("thomson_scattering/separatrix/ne", 1e-19, r"$n_{e,sep}$ (TS) [$10^{19}$ m$^{-3}$]"),
-    "necore": ("thomson_scattering/av_dens", 1e-19,
+    "nesep": ("thomson_scattering/separatrix_data/n_e/data", 1e-19, r"$n_{e,sep}$ (TS) [$10^{19}$ m$^{-3}$]"),
+    "necore": ("thomson_scattering/n_e_average_inside_lcfs", 1e-19,
                r"$\bar n_e$ core (TS) [$10^{19}$ m$^{-3}$]"),
-    "pressure": ("barometry/pressure_gauges/pressure_div", 1e3, "divertor pressure [mPa]"),
+    "pressure": ("barometry/pressure_gauges/divertor/pressure", 1e3, "divertor pressure [mPa]"),
 }
 
 
@@ -752,13 +1033,12 @@ def dss_chords(shots, chords=(5, 15, 25), lines=("CII_6582",), x="t", pressure=N
             ax = axes[i, j]
             for s in shots:
                 try:
-                    base = _dss_base(s, line)
-                    arr = s[base + line]
+                    base, dpath, epath = _dss_paths(s, line)
+                    arr = s[dpath]
                     if not 1 <= ch <= arr.shape[0]:
                         raise ValueError(f"chord {ch} outside 1..{arr.shape[0]}")
                     y = arr[ch - 1] * scale
-                    e = s[base + "Ti_err"][ch - 1] * scale if line == "Ti" and \
-                        s.has(base + "Ti_err") else None
+                    e = s[epath][ch - 1] * scale if epath else None
                     xv = s.t if xpath is None else s[xpath] * xscale
                     if ch not in zpos and s.has(base + "z"):
                         zpos[ch] = np.nanmedian(s[base + "z"][ch - 1])
@@ -789,8 +1069,8 @@ def dss_chords(shots, chords=(5, 15, 25), lines=("CII_6582",), x="t", pressure=N
 # Pressures and separatrix density against the Thomson line-average density
 # ---------------------------------------------------------------------------
 PRESSURES = {   # panel -> [(path, instrument, marker)]
-    "divertor": [("barometry/barometer/pressure_div", "baratron", "o"),
-                 ("barometry/pressure_gauges/pressure_div", "APG gauge", "s")],
+    "divertor": [("barometry/baratron_gauges/divertor/pressure", "baratron", "o"),
+                 ("barometry/pressure_gauges/divertor/pressure", "APG gauge", "s")],
 }
 GAS = {   # flow quantity -> (label, scale)
     "flow_rate": (r"gas flow [Pa m$^3$ s$^{-1}$]", 1),
@@ -826,7 +1106,7 @@ def vs_density(shots, color_by="auto", t_range=(0.6, 1.6), err_style="bar", gas=
     for ax, ylabel, items in panels:
         for s in shots:
             try:
-                x = s["thomson_scattering/av_dens"] * 1e-19
+                x = s["thomson_scattering/n_e_average_inside_lcfs"] * 1e-19
             except Unavailable as ex:
                 pt._warn(s, "TS line-average density", ex)
                 continue
@@ -847,10 +1127,10 @@ def vs_density(shots, color_by="auto", t_range=(0.6, 1.6), err_style="bar", gas=
             ax.legend(handles=[plt.Line2D([], [], color="gray", marker=mk, ls="none", label=lab)
                                for _, lab, mk in items], fontsize=8, frameon=False,
                       loc="upper left")
-    pt.xy_plot(shots, lambda s: s["thomson_scattering/av_dens"] * 1e-19,
-               lambda s: s["thomson_scattering/separatrix/ne"] * 1e-19, xlabel,
+    pt.xy_plot(shots, lambda s: s["thomson_scattering/n_e_average_inside_lcfs"] * 1e-19,
+               lambda s: s["thomson_scattering/separatrix_data/n_e/data"] * 1e-19, xlabel,
                r"$n_{e,u}$ (separatrix, TS) [$10^{19}$ m$^{-3}$]",
-               yerr_get=lambda s: s["thomson_scattering/separatrix/dne"] * 1e-19, t_range=t_range,
+               yerr_get=lambda s: s["thomson_scattering/separatrix_data/n_e/error"] * 1e-19, t_range=t_range,
                color_by=color_by, ax=axes[2], err_style=err_style, annotate=False)
     fig.tight_layout()
     return fig, axes
