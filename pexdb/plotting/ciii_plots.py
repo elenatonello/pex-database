@@ -88,7 +88,7 @@ def ciii_frames(shot, times=(0.7, 0.85, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5), result=No
     C, L = cf.build_CL(s)
     have_vpar = hasattr(C, "vpar")
     if quantity in ("vpar", "both") and not have_vpar:
-        raise ValueError(f"shot {shot.shot}: no camera_visible/CIII_cam1/vpar in this file (the MANTIS struct "
+        raise ValueError(f"shot {shot.shot}: no camera_visible/camera_1/spectral_line/CIII/parallel_ion_velocity in this file (the MANTIS struct "
                          "had no vpar, or the database was built with a version of build_database.py "
                          "without it)")
     r = (result or cf.ciii_front(shot)) if front else None
@@ -104,7 +104,7 @@ def ciii_frames(shot, times=(0.7, 0.85, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5), result=No
     if have_vpar and quantity != "emi":
         vl = vlim or float(np.nanpercentile(np.abs(C.vpar[np.ix_(div, pick)]), 98))
         norm_v = mpl.colors.Normalize(-vl, vl)
-    unit = s.attr("camera_visible/CIII_cam1", "vpar_units", "as stored")
+    unit = s.attr("camera_visible/camera_1/spectral_line/CIII", "parallel_ion_velocity_units", "as stored")
     qs = ["emi", "vpar"] if quantity == "both" else [quantity]
     if quantity == "both":
         pick = pick[:6]

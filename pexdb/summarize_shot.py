@@ -8,6 +8,9 @@
 Each level is printed as a tree. A shot is labelled by its description (e.g. Ohmic L-mode), plasma current and
 toroidal field (signed, mean over the window) and baffle. Diagnostic groups are named after the IMAS IDS (see build_database.IDS_MAP);
 
+All diagnostics at once (level-3 tree of every diagnostic, names/shapes/units):
+    python3 -m pexdb.summarize_shot shot_89837.h5 --all
+
 Full dump (header, availability, tree, every diagnostic with NaN statistics):
     python3 -m pexdb.summarize_shot shot_89837.h5 --full [DIAG ...]
 """
@@ -54,8 +57,8 @@ def stats(a, n_t=None):
 
 def show(group, indent, n_t=None):
     pad = "  " * indent
-    if "t" in group and isinstance(group["t"], h5py.Dataset):
-        n_t = group["t"].shape[0]
+    if "time" in group and isinstance(group["time"], h5py.Dataset):
+        n_t = group["time"].shape[0]
     attrs = {k: v for k, v in group.attrs.items() if k not in ("available", "reason")}
     if attrs:
         print(pad + "attrs: " + ", ".join(f"{k}={fmt(v)}" for k, v in attrs.items()))
@@ -120,7 +123,7 @@ def header(f):
         print(f"  time base: ELM mode, {t[0]:.3f}-{t[-1]:.3f} s | fast grid {len(t)} frames, "
               f"dt = {a['dt_fast'] * 1e3:.2f} ms (heating, valve, pressure gauges, IR) | slow grid {len(ts)} frames, "
               f"dt = {a['dt_slow'] * 1e3:.2f} ms (all other diagnostics; TS, CXRS, MANTIS, DSS hold each "
-              f"sample on the nearest frames: t_sample / measured)\n")
+              f"sample on the nearest frames: time_sample / measured)\n")
     else:
         print(f"  time base: {len(t)} frames, {t[0]:.3f}-{t[-1]:.3f} s, dt = {a['dt_frame'] * 1e3:.2f} ms{window}\n")
     bad = {p: s for p, s in source_shots(f).items() if s != int(a["shot"])}
@@ -207,6 +210,19 @@ def level3(path, diag):
         tree(f[diag])
 
 
+def level_all(path):
+    """Level-3 tree of every diagnostic in the file (unavailable ones are flagged)."""
+    with h5py.File(path, "r") as f:
+        ok, bad = diagnostics(f)
+        for d in ok + bad:
+            print(f"{os.path.basename(path)}/{d}/")
+            if d in ok:
+                tree(f[d])
+            else:
+                print(f"`-- [UNAVAILABLE: {f[d].attrs.get('reason', '?')}]")
+            print()
+
+
 def full(path, diags):
     with h5py.File(path, "r") as f:
         header(f)
@@ -227,11 +243,14 @@ def full(path, diags):
 
 def main(argv):
     full_dump = "--full" in argv
-    argv = [a for a in argv if a != "--full"]
+    all_diags = "--all" in argv
+    argv = [a for a in argv if a not in ("--full", "--all")]
     if not argv:
         sys.exit(__doc__)
     if os.path.isdir(argv[0]):
         level1(argv[0])
+    elif all_diags:
+        level_all(argv[0])
     elif full_dump:
         full(argv[0], argv[1:])
     elif len(argv) == 1:

@@ -19,6 +19,7 @@ from pexdb import shotdb
 from pexdb.plotting import plot_types as pt
 from pexdb.shotdb import Unavailable
 
+IR_GROUP = {"HIR": "horizontal_camera", "VIR": "vertical_camera"}   # TCV camera -> camera_ir group
 SCALE = 1e-6          # W/m^2 -> MW/m^2 (units of qperp are not stored in the database)
 FONT = 12
 
@@ -28,8 +29,8 @@ def vir_map(shots, t_range=(0.6, 1.6), target="VIR", ncol=4, cmap="inferno"):
     data = []
     for s in shots:
         try:
-            q = s[f"camera_ir/{target}/qperp"]                   # (position, t)
-            r = s[f"camera_ir/{target}/r"]
+            q = s[f"camera_ir/{IR_GROUP[target]}/power_flux_perpendicular"]                   # (position, t)
+            r = s[f"camera_ir/{IR_GROUP[target]}/r"]
             if r.ndim > 1:                                       # R varying in time: use the median
                 r = np.nanmedian(r, axis=r.shape.index(len(s.t)) if len(s.t) in r.shape else 0)
             if q.shape[0] != r.size:

@@ -1,6 +1,6 @@
 """CIII front position along the divertor legs, computed from the MANTIS emissivity.
 
-The database stores the reconstructed CIII emissivity (camera_visible/CIII_cam1/emi on the triangle mesh)
+The database stores the reconstructed CIII emissivity (camera_visible/camera_1/spectral_line/CIII/emissivity on the triangle mesh)
 and the equilibrium; the front is NOT stored, because its definition involves choices (below).
 
     from pexdb import shotdb, ciii_front
@@ -60,6 +60,9 @@ SMAX = 0.65       # [m] length of the profile array
 XZ = 0.03         # [m] zone below the X-point ignored when looking for the maximum of the leg shoulder
 ALPHA = 0.25      # shoulder maximum / overall maximum below which the X-point peak is the reference
 
+
+CIII_CAMERA = "camera_visible/camera_1/"                   # camera that views CIII
+CIII_LINE = CIII_CAMERA + "spectral_line/CIII/"
 
 def branches(L, k, n=600, up=UP):
     """Extended branches of the lower-single-null separatrix at LIUQE frame k.
@@ -247,13 +250,15 @@ def build_CL(s):
     s = _native(s)
     """MANTIS (C) and LIUQE (L) objects, as load() gives them, from a pexdb Shot (database file);
     L also carries the lower X-point (r_xpts, z_xpts) computed from psi."""
-    c = "camera_visible/CIII_cam1/"
-    tc = np.asarray(s.time_of(c + "emi"), float)
+    c = CIII_CAMERA
+    ln = CIII_LINE
+    tc = np.asarray(s.time_of(ln + "emissivity"), float)
     grid = _NS(R_mean=s[c + "grid/r_mean"], Z_mean=s[c + "grid/z_mean"], Area=s[c + "grid/area"],
                R_values=s[c + "grid/r_values"], Z_values=s[c + "grid/z_values"])
-    C = _NS(grid=grid, emi=np.asarray(s[c + "emi"], float), t=tc,
-            **{n: np.asarray(s[c + n], float) for n in ("sFrontInner", "sFrontOuter", "lInner", "lOuter", "vpar")
-               if s.has(c + n)})        # legacy stored fronts (old files only); vpar if the file has it
+    C = _NS(grid=grid, emi=np.asarray(s[ln + "emissivity"], float), t=tc,
+            **{n: np.asarray(s[c + n], float) for n in ("sFrontInner", "sFrontOuter", "lInner", "lOuter")
+               if s.has(c + n)},
+            **({"vpar": np.asarray(s[ln + "parallel_ion_velocity"], float)} if s.has(ln + "parallel_ion_velocity") else {}))        # legacy stored fronts (old files only); vpar if the file has it
     te = np.asarray(s.time_of("equilibrium/psi"), float)
     psi = np.asarray(s["equilibrium/psi"], float)                      # (R, Z, t)
     R, Z = np.asarray(s["equilibrium/r"], float), np.asarray(s["equilibrium/z"], float)
@@ -287,14 +292,13 @@ def ciii_front(s, w=None, ds=None, sigma=None, tmed=None, xz=None, alpha=None, d
       <leg>_lo, _hi, _med, _alt   only with uncertainty=True: 16th / 84th percentile and median of the
                       front over the ENSEMBLE of analysis variants, and the median of the previous rule
                       (reference = overall maximum); [m from the target], see ciii_front_uncertainty
-    Needs camera_visible/CIII_cam1 and equilibrium/{psi,r,z,z_axis} (+ r_xpt, z_xpt if stored).
+    Needs camera_visible/camera_1/spectral_line/CIII and equilibrium/{psi,r,z,z_axis} (+ r_xpt, z_xpt if stored).
     Optional w, ds, sigma [bins], tmed [frames], xz, alpha override the module constants (W, DS, SIGMA,
     TMED, XZ, ALPHA); the 50 % threshold (FRAC) is fixed.
     By default only the MANTIS front is computed (a few seconds per shot). dss=True adds the DSS front
     (~ +5 s); uncertainty=True adds the ensemble band (~ +40 s; the ensemble varies the analysis choices
     itself, whatever w, ds, sigma, ... are passed)."""
     s = _native(s)
-    c = "camera_visible/CIII_cam1/"
     C, L = build_CL(s)
     cache = {}
     t, sc, I, length, ext = leg_profiles(C, L, w=w, ds=ds, br_cache=cache)
@@ -327,16 +331,16 @@ def dss_base(s):
         return None
     with h5py.File(s.path, "r") as f:
         for k in sorted(f["spectrometer_visible"]):
-            if k.startswith("sys") and "CIII_trip" in f["spectrometer_visible"][k]:
+            if k.startswith("system_") and "spectral_line/CIII_trip/emissivity" in f["spectrometer_visible"][k]:
                 return f"spectrometer_visible/{k}/"
     return None
 
 
-def dss_los(s):
+def dss_los(s, base):
     """Line-of-sight end points (R, Z) of the 30 chords, in the order of the DSS DATA arrays (the stored
     line_of_sight geometry is in the opposite order: checked on the crossings with the separatrix)."""
     with h5py.File(s.path, "r") as f:
-        g = f["spectrometer_visible/line_of_sight"]
+        g = f[base + "line_of_sight"]
         p1 = np.c_[g["first_point/r"][()], g["first_point/z"][()]]
         p2 = np.c_[g["second_point/r"][()], g["second_point/z"][()]]
     return p1[::-1], p2[::-1]
@@ -431,9 +435,9 @@ def dss_front(s, C=None, L=None, br_cache=None, synthetic=True):
     if C is None or L is None:
         C, L = build_CL(s)
     br_cache = {} if br_cache is None else br_cache
-    td, Id = np.asarray(s[base + "t"], float), np.asarray(s[base + "CIII_trip"], float)
+    td, Id = np.asarray(s[base + "time"], float), np.asarray(s[base + "spectral_line/CIII_trip/emissivity"], float)
     Rd, Zd = np.asarray(s[base + "r"], float), np.asarray(s[base + "z"], float)
-    p1, p2 = dss_los(s)
+    p1, p2 = dss_los(s, base)
     B = synthetic_dss(C, p1, p2) if synthetic else None
     out = {"t": td, "front": np.full(td.size, np.nan), "front_synthetic": np.full(td.size, np.nan),
            "s_top": np.full(td.size, np.nan), "at_limit": np.zeros(td.size, bool)}

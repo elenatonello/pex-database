@@ -37,6 +37,7 @@ window (see mean_power()).
 Output: <out_dir>/shot_<shot>.h5
 """
 import os
+import re
 import sys
 import warnings
 import numpy as np
@@ -57,7 +58,7 @@ CURRENT_TIER = "fast"                     # grid in use: "fast" or "slow"
 GRIDS = {}                                # tier -> (frames, window); filled by configure()
 # ELM mode: only these are on the fast grid (HEATING, VALVE, BAR, APG, IR, plus the probe Jsat); all the
 # others are on the slow grid. Of those, the ones sampled slower than the slow frames hold their
-# samples (nearest-sample hold, t_sample / measured); the faster ones are averaged in each bin.
+# samples (nearest-sample hold, time_sample / measured); the faster ones are averaged in each bin.
 SLOW_DIAGNOSTICS = ("BOLO", "FIR", "LIUQE", "TS", "CXRS", "MANTIS", "DSS")
 HOLD_DIAGNOSTICS = ("TS", "CXRS", "IR", "MANTIS", "DSS")
 CURRENT_HOLD = False                      # True while converting a HOLD_DIAGNOSTICS entry
@@ -156,7 +157,7 @@ def hold(arr, t, axis):
     """Nearest-sample hold onto T_FRAMES: each frame takes the value of the native sample
     closest in time (repeating it over the frames around that sample). No interpolation,
     so values before and after an ELM are never mixed. Frames farther than 2 native steps
-    from any sample are NaN. See sample_info() for the matching `t_sample` / `measured`."""
+    from any sample are NaN. See sample_info() for the matching `time_sample` / `measured`."""
     arr = np.asarray(arr, dtype=float)
     t = np.asarray(t, dtype=float).ravel()
     if arr.size == 0 or t.size == 0:
@@ -171,8 +172,8 @@ def hold(arr, t, axis):
 
 
 def sample_info(t):
-    """For slow diagnostics in ELM mode: {'t_sample', 'measured'} describing the held data.
-      t_sample  time [s] of the native sample each frame holds (NaN if none)
+    """For slow diagnostics in ELM mode: {'time_sample', 'measured'} describing the held data.
+      time_sample  time [s] of the native sample each frame holds (NaN if none)
       measured  1 on the single frame nearest to each sample, 0 on its repeats; use it so that
                 statistics / error bars do not count one sample many times.
     Empty dict outside ELM mode."""
@@ -185,7 +186,7 @@ def sample_info(t):
     ts = np.where(j >= 0, t[np.clip(j, 0, t.size - 1)], np.nan)
     owner = np.rint((ts - T_FRAMES[0]) / DT)                       # frame nearest to the sample
     measured = (j >= 0) & (owner == np.arange(N_FRAMES)) & (np.abs(ts - T_FRAMES) <= DT / 2 + 1e-9)
-    return {"t_sample": ts, "measured": measured.astype(np.uint8)}
+    return {"time_sample": ts, "measured": measured.astype(np.uint8)}
 
 
 def resample(arr, t, axis, method="auto"):
@@ -381,7 +382,7 @@ def d_bolo(m):
         else:
             channels[:, [pos[int(n)] for n in np.asarray(b.chn)]] = sig
     return {
-        "t": T_FRAMES,
+        "time": T_FRAMES,
         "channels": channels,                             # (t, channel); NaN = no data
         "channels_units": str(b.dim),
         "chn": chn,
@@ -409,12 +410,12 @@ def d_fir(m):
     r = np.asarray(fd.R, float).ravel()
     n = r.size
     top, bottom = np.full(n, FIR_Z_TOP), np.full(n, FIR_Z_BOTTOM)
-    return {"t": T_FRAMES, "r": r, "ch_ok": ok.astype(np.uint8),
+    return {"time": T_FRAMES, "r": r, "validity": ok.astype(np.uint8),                  # 1 = good channel
             # 14 vertical chords at radius r, from z = FIR_Z_TOP down to FIR_Z_BOTTOM
             "line_of_sight": {"first_point": {"r": r, "z": top},
                               "second_point": {"r": r, "z": bottom}},
-            "av_dens": fir(get(fd, "av_dens")),           # (t, channel)
-            "int_dens": fir(get(fd, "int_dens"))}
+            "n_e_line_average": fir(get(fd, "av_dens")),  # (t, channel): line-averaged density
+            "n_e_line": fir(get(fd, "int_dens"))}      # line-integrated density
 
 
 KB = 1.380649e-23      # J/K
@@ -434,9 +435,9 @@ def d_valve(m):
             print(f"  gas_injection/valve/{k}: unavailable ({e})")
             continue
         out["valve"][k] = {
-            "t": T_FRAMES,
+            "time": T_FRAMES,
             "species_name": str(v.gas),
-            "exit_position": {"r": float(v.R), "z": float(v.Z)},
+            "exit_position": {"r": np.array([float(v.R)]), "z": np.array([float(v.Z)])},
             "flow_rate": flow * KB * T_GAS,                # Pa.m^3.s^-1
             "flow_rate_units": "Pa.m^3.s^-1",
             "flow_particles": flow,                        # original TCV quantity
@@ -448,14 +449,21 @@ def d_valve(m):
 
 
 def d_ts(m):
+    """thomson_scattering/{time, r, z, rho, distance_separatrix_midplane, n_e_average_inside_lcfs,
+    n_e/{data, error}, t_e/{data, error}, separatrix_data/{n_e, t_e}/{data, error}}.
+    Fields are (t, point), the separatrix ones (t,)."""
     s = need_available(get(get(m, "EdgeData"), "TS"), "TS")
-    return {"t": T_FRAMES, "r": s.R, "z": s.Z,            # fields: (t, point) or (t,)
-            **rs(s, ["te", "dte", "ne", "dne", "rho"], s.t, 0),
+
+    def pair(data, error):
+        return {"data": resample(getattr(s, data), s.t, 0), "error": resample(getattr(s, error), s.t, 0)}
+    return {"time": T_FRAMES, "r": s.R, "z": s.Z,
+            "rho": resample(s.rho, s.t, 0),
+            "n_e": pair("ne", "dne"), "t_e": pair("te", "dte"),
             # values at the separatrix, TCV names ne_u, dne_u, te_u, dte_u
-            "separatrix": rs_as(s, {"ne": "ne_u", "dne": "dne_u", "te": "te_u", "dte": "dte_u"}, s.t, 0),
+            "separatrix_data": {"n_e": pair("ne_u", "dne_u"), "t_e": pair("te_u", "dte_u")},
             "distance_separatrix_midplane": resample(s.dru, s.t, 0),
-            # line-averaged density computed from TS; same name as the FIR quantity
-            "av_dens": resample(s.nel, s.t, 0),
+            # line-averaged density inside the LCFS, computed from TS (the FIR quantity is n_e_line_average)
+            "n_e_average_inside_lcfs": resample(s.nel, s.t, 0),
             **sample_info(s.t)}
 
 
@@ -476,7 +484,7 @@ def d_lp(m):
         d = {"probes": probes[sel],
              "position": {"r": pos[sel, 0], "z": pos[sel, 1]}}
         if fast:                       # 1 ms ion saturation current density, on the fast grid
-            d["fast"] = {"t": T_FRAMES,
+            d["fast"] = {"time": T_FRAMES,
                          "j_i_saturation": resample(np.asarray(L.Jsat2)[sel], L.time2, 1),
                          "j_i_saturation_sigma": resample(np.asarray(L.Jsat2_std)[sel], L.time2, 1)}
         for out_n, arr in [("b_field_angle", L.ang),
@@ -487,7 +495,7 @@ def d_lp(m):
             d[out_n] = crop(np.asarray(arr)[sel], L.time, 1)[0]         # (probe, t)
         return d
 
-    return {"t": t_lp, "time_resampling": "none (native samples)",
+    return {"time": t_lp, "time_resampling": "none (native samples)",
             "embedded": subset(np.ones(probes.shape, bool)),
             "inner_target": subset((probes >= 136) & (probes <= 190)),
             "outer_target": subset((probes >= 1) & (probes <= 42))}
@@ -497,6 +505,9 @@ def d_lp(m):
 # HIR sits in the outer wall (thickness along R, width along Z); VIR in the top of the
 # vessel (thickness along Z, width along R).
 IR_PORT_THICKNESS_AXIS = {"HIR": "r", "VIR": "z"}
+# TCV camera -> (group name in camera_ir, comment)
+IR_GROUPS = {"HIR": ("horizontal_camera", "views the inner target"),
+             "VIR": ("vertical_camera", "views the outer target")}
 
 
 def ir_cam_geometry(IR, cam):
@@ -542,10 +553,14 @@ def d_ir(m):
     for k, name in (("HIR", "hir"), ("VIR", "vir")):
         try:
             i = need_available(get(IR, name), name)
-            out[k] = {"t": T_FRAMES, "r": i.r, "z": i.z,
-                      "power": resample(i.power, i.t, 0),
-                      "qperp": resample(i.qperp, i.t, 1),   # (position, t)
+            g = IR_GROUPS[k][0]
+            out[k] = {"time": T_FRAMES, "r": i.r, "z": i.z,
+                      "total_power": resample(i.power, i.t, 0),
+                      "power_flux_perpendicular": resample(i.qperp, i.t, 1),   # (position, t)
+                      **({"power_flux_parallel": resample(i.qpar, i.t, 1)}
+                         if np.size(getattr(i, "qpar", [])) else {}),
                       "distance_separatrix_midplane": resample(i.dru, i.t, 1),
+                      "comment": IR_GROUPS[k][1],
                       **sample_info(i.t)}
             port, det = ir_port(IR, k), ir_detector(IR, k)
             if port:
@@ -558,7 +573,7 @@ def d_ir(m):
                 print(f"  camera_ir/{k}: no detector position (EdgeData.IR.geometry.{k}: Rd, Zd)")
         except Missing as e:
             out[k] = Missing_group(str(e))
-    return out
+    return {IR_GROUPS[k][0]: v for k, v in out.items()}
 
 
 PRESSURE_UNITS = "Pa"      # as stated by the user (magnitudes ~1e-3 look more like mbar)
@@ -575,22 +590,35 @@ def gauge_positions(obj):
     return out
 
 
+# TCV port tag -> location name in the database (IMAS-style, one group per measurement location).
+BARATRON_LOCATIONS = {"div": "divertor", "45d": "floor_lfs", "tmp": "turbo_pump", "mid": "main_chamber_lfs"}
+APG_LOCATIONS = {"div": "divertor", "bot": "floor_lfs", "mic": "main_chamber_lfs", "top": "roof_lfs"}
+
+
+def pressure_locations(obj, locations, t):
+    """barometry/<gauge type>/<location>/{pressure, time, position/{r, z}} + units, one group per port.
+    `locations` = {TCV port tag: database name}; a port without a signal in the struct is skipped."""
+    pos = gauge_positions(obj)
+    out = {}
+    for tag, name in locations.items():
+        if not hasattr(obj, "p_" + tag):
+            continue
+        out[name] = {"pressure": resample(getattr(obj, "p_" + tag), t, 0), "pressure_units": PRESSURE_UNITS,
+                     "time": T_FRAMES, "time_units": "s",
+                     **({"position": pos[tag]} if tag in pos else {})}
+    if not out:
+        raise Missing("no pressure signal")
+    return out
+
+
 def d_bar(m):
     b = need_available(get(get(m, "EdgeData"), "BAR"), "BAR")
-    pos = gauge_positions(b)
-    return {"t": T_FRAMES, "pressure_units": PRESSURE_UNITS,
-            **({"position": pos} if pos else {}),
-            **rs_as(b, {"pressure_mid": "p_mid", "pressure_div": "p_div",
-                        "pressure_tmp": "p_tmp", "pressure_45d": "p_45d"}, b.t, 0)}
+    return pressure_locations(b, BARATRON_LOCATIONS, b.t)
 
 
 def d_apg(m):
     a = need_available(get(get(m, "EdgeData"), "APG"), "APG")
-    pos = gauge_positions(a)
-    return {"t": T_FRAMES, "pressure_units": PRESSURE_UNITS,
-            **({"position": pos} if pos else {}),
-            **rs_as(a, {"pressure_bot": "p_bot", "pressure_div": "p_div",
-                        "pressure_mic": "p_mic", "pressure_top": "p_top"}, a.t, 0)}
+    return pressure_locations(a, APG_LOCATIONS, a.t)
 
 
 def mantis_vpar(c):
@@ -606,27 +634,50 @@ def mantis_vpar(c):
     return resample(v, c.t, 1)
 
 
+LINE_SPECIES = {"CIII": "C2+"}     # emitting ion of each spectral line (for the velocity); others left out
+
+
+def split_camera_line(name):
+    """MANTIS struct field 'CIII_cam1' -> ('camera_1', 'CIII')."""
+    mt = re.fullmatch(r"(.+)_cam(\d+)", name)
+    return (f"camera_{mt.group(2)}", mt.group(1)) if mt else (name, name)
+
+
 def d_mantis(m):
+    """camera_visible/camera_<n>/{grid, time, spectral_line/<line>/{emissivity, parallel_ion_velocity}}.
+    The mesh and time axis belong to the camera; every line of that camera has its own emissivity (and velocity)
+    on them. The struct holds one entry per (line, camera) named '<line>_cam<n>'; entries of one camera must
+    share mesh and time axis."""
     mt = need_available(get(get(m, "EdgeData"), "MANTIS"), "MANTIS")
-    out = {}
+    out, ref = {}, {}
     for k in [n for n in mt._fieldnames if n != "available"]:
         c = getattr(mt, k)
+        cam, line = split_camera_line(k)
         g = c.grid
+        if cam not in out:
+            # triangle j has vertices (r_values[j,:], z_values[j,:]);
+            # MATLAB: patch(r_values', z_values', emissivity(:,it)')
+            out[cam] = {"time": T_FRAMES,
+                        "grid": {"r_values": g.R_values, "z_values": g.Z_values,
+                                 "r_mean": g.R_mean, "z_mean": g.Z_mean, "area": g.Area},
+                        # The CIII front (c.sFront*, c.l*) is NOT stored: its definition involves analysis
+                        # choices and the MANTIS routine gave wrong values. It is computed from the emissivity
+                        # and the equilibrium by pexdb.ciii_front.
+                        **sample_info(c.t), "spectral_line": {}}
+            ref[cam] = (np.asarray(c.t, float), np.asarray(g.R_values, float))
+        elif (np.shape(c.t) != ref[cam][0].shape or not np.allclose(c.t, ref[cam][0])
+              or np.shape(g.R_values) != ref[cam][1].shape or not np.allclose(g.R_values, ref[cam][1])):
+            raise ValueError(f"MANTIS {k}: time axis or mesh differs from the other lines of {cam}")
         vpar = mantis_vpar(c)
-        out[k] = {"t": T_FRAMES,
-                  "emi": resample(c.emi, c.t, 1),         # (triangle, t)
-                  # parallel velocity of the emitting ion (C2+ for CIII) from CIS, same mesh as emi
-                  **({"vpar": vpar, "vpar_description": "parallel velocity of the emitting ion (C2+ for the CIII "
-                      "camera), reconstructed with coherence imaging spectroscopy (CIS); same triangles as emi"}
-                     if vpar is not None else {}),
-                  # triangle j has vertices (r_values[j,:], z_values[j,:]);
-                  # MATLAB: patch(r_values', z_values', emi(:,it)')
-                  "grid": {"r_values": g.R_values, "z_values": g.Z_values,
-                           "r_mean": g.R_mean, "z_mean": g.Z_mean, "area": g.Area},
-                  # The CIII front (c.sFront*, c.l*) is NOT stored: its definition involves analysis choices
-                  # and the MANTIS routine gave wrong values. It is computed from `emi` and the equilibrium
-                  # by pexdb.ciii_front.
-                  **sample_info(c.t)}
+        out[cam]["spectral_line"][line] = {
+            "emissivity": resample(c.emi, c.t, 1),                 # (triangle, t)
+            "emissivity_units": "photons/m^3",
+            **({"species": LINE_SPECIES[line]} if line in LINE_SPECIES else {}),
+            # parallel velocity of the emitting ion from coherence imaging spectroscopy (CIS), same mesh
+            **({"parallel_ion_velocity": vpar,
+                "parallel_ion_velocity_description": "parallel velocity of the emitting ion, reconstructed with "
+                "coherence imaging spectroscopy (CIS); same triangles as the emissivity"}
+               if vpar is not None else {})}
     if not out:
         raise Missing("no cameras")
     return out
@@ -652,7 +703,7 @@ def lower_xpoint_series(q):
 def d_liuqe(m):
     q = need_available(get(get(m, "EdgeData"), "LIUQE"), "LIUQE")
     rx, zx = lower_xpoint_series(q)
-    return {"t": T_FRAMES, "r": q.R, "z": q.Z,
+    return {"time": T_FRAMES, "r": q.R, "z": q.Z,
             # lower X-point [m] (NaN if none), used by pexdb.ciii_front
             "r_xpt": resample(rx, q.t, 0), "z_xpt": resample(zx, q.t, 0),
             "psi": resample(q.psi, q.t, 2),               # (R, Z, t)
@@ -664,16 +715,41 @@ def d_liuqe(m):
             "z_contour": resample(q.z_contour, q.t, 1)}
 
 
+def clean_unit(u, default=""):
+    """Unit string of the MATLAB struct ('[m^-^3]', '[km/s]', or an empty array) -> 'm^-3', 'km/s'."""
+    u = str(u).strip().strip("[]").replace("^-^", "^-") if np.size(u) else ""
+    return u or default
+
+
+# charge_exchange quantity -> (TCV field, error field). t_i / n_i / toroidal_velocity are those of the
+# impurity ion that emits the CXRS line (C6+ at 529 nm: see the group attributes); zeff is the effective charge.
+CXRS_QUANTITIES = {"t_i": ("Ti", "err_Ti"), "n_i": ("ni", "err_ni"),
+                   "toroidal_velocity": ("vi", "err_vi"), "zeff": ("zeff", "err_zeff")}
+
+
 def d_cxrs(m):
+    """charge_exchange/{time, r, z, rho, t_i, n_i, toroidal_velocity, zeff}/{data, error}; arrays (channel, t).
+    Units are those stored in the source struct (note: the velocity is in km/s there); zeff is dimensionless."""
     # slow diagnostic (24 ms sampling): interpolation (default mode) or nearest-sample hold (ELM mode)
     cd = get(m, "CXRSdata")
     C = get(cd, "calc")
-    out = {"t": T_FRAMES, "r": C.R, "z": C.Z,
+    out = {"time": T_FRAMES, "r": C.R, "z": C.Z,
            "rho": resample_slow(C.rho, C.time, 1)}
-    for q_ in ("ni", "Ti", "vi"):                          # (channel, t)
-        out[q_] = {"data": resample_slow(getattr(C, q_), C.time, 1),
-                   "error": resample_slow(getattr(C, "err_" + q_), C.time, 1),
-                   "units": str(getattr(C, q_ + "_units"))}
+    for name, (f, ef) in CXRS_QUANTITIES.items():
+        if not hasattr(C, f):
+            continue
+        u = clean_unit(getattr(C, f + "_units", ""), "-" if name == "zeff" else "")
+        out[name] = {"data": resample_slow(getattr(C, f), C.time, 1),
+                     "error": resample_slow(getattr(C, ef), C.time, 1),
+                     **({"data_units": u, "error_units": u} if u else {})}
+    # the measured ion / line (all quantities refer to it)
+    for key, f in (("line_name", "cxrs_line_name"), ("line_wavelength", "cxrs_line"),
+                   ("ion_charge", "ion_charge"), ("ion_mass_number", "atom_numb")):
+        if hasattr(C, f) and np.size(getattr(C, f)):
+            v = getattr(C, f)
+            out[key] = str(v) if isinstance(v, str) else float(v)
+    if "line_wavelength" in out:
+        out["line_wavelength_units"] = "angstrom"
     out.update(sample_info(C.time))
     return out
 
@@ -1109,11 +1185,11 @@ def mean_power(p, t, t0=None, t1=None):
 
 
 def d_heating(m):
-    """heating/{t,power}_{ohmic,ecrh,nbi,mhd} (+ energy_mhd), all on the common frames.
+    """heating/{time, power_{ohmic,ecrh,nbi,mhd}, energy_mhd}, all on the common frames.
 
     Sources absent from the struct are simply left out."""
     h = need_available(get(get(m, "heating"), "HEATING"), "heating")
-    out = {"power_units": "W", "energy_units": "J"}           # units ASSUMED
+    out = {}                                                  # units (W, J) ASSUMED: see UNITS
     # step_<quantity>: native step of each trace [s]; the stored 'power_mhd' / 'energy_mhd' are
     # interpolated to the database grid, so they are not resolved below their native step
     regime = shot_info(m).get("regime", "")
@@ -1128,7 +1204,7 @@ def d_heating(m):
                 print(f"  WARNING: heating {tname} covers {np.nanmin(tt):.3f}-{np.nanmax(tt):.3f} s only, "
                       f"the database window is {T_START}-{T_END} s: {kind}_{src} is NaN outside "
                       f"(fetch it over the same window: build_pex_database 'Window')")
-            out[f"t_{src}"] = T_FRAMES
+            out["time"] = T_FRAMES                           # one time axis for all sources
             out[f"step_{kind}_{src}"] = native_step(tt)   # [s] native sampling step of this trace
             if src == "nbi" and regime == "L":
                 # L-mode: NBI is a (fast-modulated) diagnostic beam, much faster than the
@@ -1140,56 +1216,68 @@ def d_heating(m):
                 print(f"  NBI (L-mode): constant mean power {p:.4g} W over {T_START}-{T_END} s")
             else:
                 out[f"{kind}_{src}"] = resample(getattr(h, dname), getattr(h, tname), 0)
-    if not any(k.startswith("t_") for k in out):
+    if "time" not in out:
         raise Missing("no heating sources")
     return out
 
 
 DSS_LINES = ("CIII_trip", "CII_6582", "D3_2")   # lines to extract from EdgeData.DSS (D3_2 = D-alpha)
-DSS_EXTRA = ("Ti", "Ti_err")               # saved in any system where they are present
+DSS_TI_LINE = "CIII_trip"                  # Ti, Ti_err are fitted on this line: stored as <line>/t_i/{data, error}
 DSS_Z_CHANNELS = 30                         # geom.rLos/zLos: column 0 is a (0,0) placeholder
 
 
 def d_dss(m):
-    """Divertor spectroscopy, EdgeData.DSS -> spectrometer_visible/sys<N>.
+    """Divertor spectroscopy, EdgeData.DSS -> spectrometer_visible/system_<N>, laid out like camera_visible:
 
-    Only the lines in DSS_LINES are read, and only from systems where they hold data
-    (not all NaN inside the time window): a system or line that is all NaN is
-    unavailable and is not saved. Ti and Ti_err are saved from any system that has
-    them (in practice the CIII system), whichever line it was fitted on.
-    Slow diagnostic (6-15 ms sampling): linear interpolation, as for CXRS.
-    Arrays are (channel, t)."""
+      system_<N>/{time, r, z, line_of_sight/{first_point, second_point}/{r, z},
+                  spectral_line/<line>/{emissivity, t_i/{data, error}}}
+
+    Only the lines in DSS_LINES are read, and only from systems where they hold data (not all NaN inside the
+    time window): a system or line that is all NaN is unavailable and is not saved. The ion temperature
+    (Ti, Ti_err) is stored as t_i inside the line it is fitted on (DSS_TI_LINE), from any system that has it.
+    The line of sight is stored in every system (today it is the same for all). Slow diagnostic (6-15 ms
+    sampling): linear interpolation, as for CXRS. Arrays are (channel, t)."""
     D = need_available(get(get(m, "EdgeData"), "DSS"), "DSS")
     out, have = {}, set()
+    g = getattr(D, "geom", None)
+    los = None
+    if g is not None and np.shape(g.rLos) == (2, DSS_Z_CHANNELS + 1):
+        rl, zl = np.asarray(g.rLos, float)[:, 1:], np.asarray(g.zLos, float)[:, 1:]
+        los = {"first_point": {"r": rl[0], "z": zl[0]},     # at the port
+               "second_point": {"r": rl[1], "z": zl[1]}}    # on the wall
     for name in [n for n in D._fieldnames if n.startswith("sys")]:
         so = getattr(D, name)
+        key = "system_" + name[3:]
         if getattr(so, "available", 1) == 0 or not hasattr(so, "t"):
-            out[name] = Missing_group("system not available")
+            out[key] = Missing_group("system not available")
             continue
-        data = {}
-        for f in DSS_LINES + DSS_EXTRA:
+        lines = {}
+        for f in DSS_LINES:
             if hasattr(so, f):
                 a = resample_slow(getattr(so, f), so.t, 1)
                 if np.isfinite(a).any():                   # all-NaN = unavailable
-                    data[f] = a
+                    # no unit stored in the source: the values are not photons/m^3 (see camera_visible)
+                    lines[f] = {"emissivity": a, "emissivity_units": "unknown"}
                     have.add(f)
-        if not data:
-            out[name] = Missing_group("no data (all NaN) for " + ", ".join(DSS_LINES))
+        if hasattr(so, "Ti"):
+            ti = resample_slow(so.Ti, so.t, 1)
+            if np.isfinite(ti).any():
+                t_i = {"data": ti}
+                if hasattr(so, "Ti_err"):
+                    t_i["error"] = resample_slow(so.Ti_err, so.t, 1)
+                lines.setdefault(DSS_TI_LINE, {})["t_i"] = t_i
+                have.add("Ti")
+        if not lines:
+            out[key] = Missing_group("no data (all NaN) for " + ", ".join(DSS_LINES))
             continue
-        out[name] = {"t": T_FRAMES, "r": resample_slow(so.R, so.t, 1),
-                     "z": resample_slow(so.Z, so.t, 1), **data, **sample_info(so.t)}
-        if "Ti" in data:
-            out[name]["Ti_units"] = "eV"                   # ASSUMED
+        out[key] = {"time": T_FRAMES, "r": resample_slow(so.R, so.t, 1),
+                    "z": resample_slow(so.Z, so.t, 1), **({"line_of_sight": los} if los else {}),
+                    "spectral_line": lines, **sample_info(so.t)}
     if not any(isinstance(v, dict) for v in out.values()):
         raise Missing("no DSS system has data for " + ", ".join(DSS_LINES))
     none = [ln for ln in DSS_LINES if ln not in have]
     if none:
         out["lines_without_data"] = ",".join(none)
-    g = getattr(D, "geom", None)
-    if g is not None and np.shape(g.rLos) == (2, DSS_Z_CHANNELS + 1):
-        rl, zl = np.asarray(g.rLos, float)[:, 1:], np.asarray(g.zLos, float)[:, 1:]
-        out["line_of_sight"] = {"first_point": {"r": rl[0], "z": zl[0]},     # at the port
-                                "second_point": {"r": rl[1], "z": zl[1]}}    # on the wall
     return out
 
 
@@ -1226,10 +1314,10 @@ IDS_MAP = {
     "VALVE": ("gas_injection", None),
     "TS": ("thomson_scattering", None),
     "LP": ("langmuir_probes", None),
-    "IR": ("camera_ir", None),                  # sub-groups HIR, VIR
-    "BAR": ("barometry", "barometer"),
+    "IR": ("camera_ir", None),                  # sub-groups horizontal_camera (HIR), vertical_camera (VIR)
+    "BAR": ("barometry", "baratron_gauges"),
     "APG": ("barometry", "pressure_gauges"),
-    "MANTIS": ("camera_visible", None),         # sub-group per camera
+    "MANTIS": ("camera_visible", None),         # sub-group camera_<n>, lines in camera_<n>/spectral_line/<line>
     "LIUQE": ("equilibrium", None),
     "CXRS": ("charge_exchange", None),
     "DSS": ("spectrometer_visible", None),      # divertor spectroscopy
@@ -1325,7 +1413,47 @@ def build(src, strict=False, mode="auto", t0=None, t1=None, dt_fast=1e-4, dt_slo
     return shot, db, info
 
 
+# Units written as <name>_units next to every numeric dataset that has none yet. Keyed by dataset name;
+# UNITS_BY_PARENT overrides it for a (parent group, name) pair. Entries in UNITS_ASSUMED are not stated by
+# the source (guessed from the physics) and are marked with <name>_units_assumed = 1.
+UNITS = {
+    **{n: "m" for n in ("r", "z", "r_axis", "z_axis", "r_xpt", "z_xpt", "r_contour", "z_contour", "r_values",
+                        "z_values", "r_mean", "z_mean", "width_x1", "width_x2")},
+    "area": "m^2", "surface": "m^2", "time": "s", "time_sample": "s",
+    "distance_separatrix_midplane": "m", "rho": "-",
+    "power": "W", "total_power": "W", "power_tot": "W", "power_core": "W", "power_div": "W", "power_xpt": "W",
+    "power_ohmic": "W", "power_ecrh": "W", "power_nbi": "W", "power_mhd": "W", "energy_mhd": "J",
+    "power_flux_perpendicular": "W/m^2", "power_flux_parallel": "W/m^2", "width": "m", "thickness": "m", "emissivity": "photons/m^3", "parallel_ion_velocity": "m/s", "emi": "W/m^3",
+    "psi": "Wb", "psi_axis": "Wb",
+    "n_e_average_inside_lcfs": "m^-3", "n_e": "m^-3", "t_e": "eV",
+    "v_floating": "V", "j_i_saturation": "A/m^2", "j_i_saturation_sigma": "A/m^2", "Ti_err": "eV",
+}
+UNITS_BY_PARENT = {("n_e", "data"): "m^-3", ("n_e", "error"): "m^-3", ("t_e", "data"): "eV", ("t_e", "error"): "eV",
+                   ("t_i", "data"): "eV", ("t_i", "error"): "eV",                          # ion temperature (DSS)
+                   ("n_e_line_average", "data"): "m^-3", ("n_e_line_average", "error"): "m^-3",     # interferometer (line-averaged)
+                   ("n_e_line", "data"): "m^-2", ("n_e_line", "error"): "m^-2",     # (line-integrated)
+                   }
+UNITS_ASSUMED = {"power_flux_perpendicular", "power_flux_parallel", "total_power", "parallel_ion_velocity", "emi", "psi", "psi_axis", "j_i_saturation", "j_i_saturation_sigma", "Ti", "ni", "vi",
+                 "v_floating", "Ti_err", "power_core", "power_div", "power_tot", "power_xpt", "power"}
+
+
+def add_units(group):
+    """Set <name>_units on every numeric dataset of `group` that has none (see UNITS)."""
+    parent = group.name.rsplit("/", 1)[-1]
+    for name, obj in group.items():
+        if not isinstance(obj, h5py.Dataset) or obj.dtype.kind not in "fiu" or name + "_units" in group.attrs:
+            continue
+        u = UNITS_BY_PARENT.get((parent, name), UNITS.get(name))
+        if u is None:
+            continue
+        group.attrs[name + "_units"] = u
+        if name in UNITS_ASSUMED or (parent, name) in UNITS_BY_PARENT:
+            group.attrs[name + "_units_assumed"] = 1
+
+
 def write_h5(group, d):
+    if "time" in d and "time_units" not in d:
+        d = {**d, "time_units": "s"}                       # every time axis is in seconds
     for k, v in d.items():
         if isinstance(v, Missing_group):
             g = group.create_group(k)
@@ -1346,6 +1474,7 @@ def write_h5(group, d):
         else:
             group.create_dataset(k, data=np.asarray(v), compression="gzip",
                                  compression_opts=4)
+    add_units(group)
 
 
 def convert(src, out_dir=".", strict=False, regime=None, mode="auto", t0=None, t1=None,
@@ -1371,7 +1500,7 @@ def convert(src, out_dir=".", strict=False, regime=None, mode="auto", t0=None, t
         if MODE == "elm":
             f.attrs["t_info"] = ("`t` = fast grid (heating, valve, pressure gauges, IR; frame centres [s]); all other "
                                  "diagnostics are on `t_slow` (their groups carry their own `t`); TS, CXRS, IR, "
-                                 "MANTIS and DSS hold each sample on the nearest frames, see t_sample / measured")
+                                 "MANTIS and DSS hold each sample on the nearest frames, see time_sample / measured")
             f.attrs["dt_fast"], f.attrs["dt_slow"] = GRIDS["fast"][1], GRIDS["slow"][1]
             f.create_dataset("t_slow", data=GRIDS["slow"][0])
             if elm_times.size:

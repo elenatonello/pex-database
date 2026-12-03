@@ -54,16 +54,16 @@ def shot_page(shot, times=(0.8, 1.1, 1.4), figsize=(13, 9)):
         ([("equilibrium/ip", "Ip", 1e-3)], "Ip [kA]"),
         ([("heating/power_ohmic", "ohmic", 1e-3), ("heating/power_ecrh", "ECRH", 1e-3),
           ("heating/power_nbi", "NBI", 1e-3)], "heating [kW]"),
-        ([("interferometer/av_dens/data", "mean line-av. density", 1e-19),
-          ("thomson_scattering/av_dens", "line-av. density (TS)", 1e-19),
-          ("thomson_scattering/separatrix/ne", "ne_u (TS)", 1e-19)], r"$n_e$ [$10^{19}$ m$^{-3}$]"),
+        ([("interferometer/n_e_line_average/data", "mean line-av. density", 1e-19),
+          ("thomson_scattering/n_e_average_inside_lcfs", "line-av. density (TS)", 1e-19),
+          ("thomson_scattering/separatrix_data/n_e/data", "ne_u (TS)", 1e-19)], r"$n_e$ [$10^{19}$ m$^{-3}$]"),
         ([("bolometer/power_tot", "tot", 1e-3), ("bolometer/power_core", "core", 1e-3),
           ("bolometer/power_div", "div", 1e-3), ("bolometer/power_xpt", "xpt", 1e-3)], "P_rad [kW]"),
         ([("gas_injection/valve/V1/flow_rate", "V1", 1)], r"gas [Pa m$^3$/s]"),
-        ([("barometry/barometer/pressure_div", "baratron div", 1), ("barometry/barometer/pressure_mid", "baratron mid", 1),
-          ("barometry/pressure_gauges/pressure_div", "gauge div", 1)], "pressure [Pa]"),
-        ([("thomson_scattering/separatrix/te", "Te_u", 1)], r"$T_{e,u}$ [eV]"),
-        ([("camera_ir/HIR/power", "HIR", 1e-3), ("camera_ir/VIR/power", "VIR", 1e-3)], "IR power [kW]"),
+        ([("barometry/baratron_gauges/divertor/pressure", "baratron div", 1), ("barometry/baratron_gauges/main_chamber_lfs/pressure", "baratron mid", 1),
+          ("barometry/pressure_gauges/divertor/pressure", "gauge div", 1)], "pressure [Pa]"),
+        ([("thomson_scattering/separatrix_data/t_e/data", "Te_u", 1)], r"$T_{e,u}$ [eV]"),
+        ([("camera_ir/horizontal_camera/total_power", "HIR", 1e-3), ("camera_ir/vertical_camera/total_power", "VIR", 1e-3)], "IR power [kW]"),
     ]
     first = None
     for i, (specs, ylabel) in enumerate(panels):
@@ -78,9 +78,9 @@ def shot_page(shot, times=(0.8, 1.1, 1.4), figsize=(13, 9)):
             a.axvline(tt, color="gray", lw=0.6, ls="--")
 
     # profiles at the chosen times
-    prof = [("thomson_scattering/rho", "thomson_scattering/ne", 1e-19, r"$n_e$ [$10^{19}$ m$^{-3}$]", False),
-            ("thomson_scattering/rho", "thomson_scattering/te", 1, r"$T_e$ [eV]", False),
-            ("charge_exchange/rho", "charge_exchange/Ti/data", 1, r"$T_i$ [eV]", True)]
+    prof = [("thomson_scattering/rho", "thomson_scattering/n_e/data", 1e-19, r"$n_e$ [$10^{19}$ m$^{-3}$]", False),
+            ("thomson_scattering/rho", "thomson_scattering/t_e/data", 1, r"$T_e$ [eV]", False),
+            ("charge_exchange/rho", "charge_exchange/t_i/data", 1, r"$T_i$ [eV]", True)]
     cols = plt.cm.viridis(np.linspace(0.1, 0.9, len(times)))
     for i, (xp, yp, sc, lab, transp) in enumerate(prof):
         ax = fig.add_subplot(gs[i * 8 // 3:(i + 1) * 8 // 3, 2:])

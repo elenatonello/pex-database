@@ -2,17 +2,17 @@
 
     from pexdb import shotdb
     shots = shotdb.load("shots/")                 # folder, glob, file or list
-    shots[0]["thomson_scattering/te"]             # (40, 117) array, NaN = no data
-    shots[0].has("charge_exchange/Ti/data")       # False if absent/unavailable
+    shots[0]["thomson_scattering/t_e/data"]             # (40, 117) array, NaN = no data
+    shots[0].has("charge_exchange/t_i/data")       # False if absent/unavailable
 
 ELM-mode files (chosen automatically for ELMy H-modes) have two time grids: heating, valve and
 pressure gauges and IR on `t` (0.1 ms); every other diagnostic on `t_slow` (5 ms). TS, CXRS, MANTIS and
-DSS hold each real sample on the nearest frames (see the group's `t_sample` / `measured`); the rest
+DSS hold each real sample on the nearest frames (see the group's `time_sample` / `measured`); the rest
 (bolometer, FIR, LIUQE) are means over each 5 ms bin. By default (grid="common") a Shot presents
 slow data on the fast grid too, so any mix of diagnostics can be plotted against `t`:
 
     shots = shotdb.load("shots/", grid="native")   # data on their own grids instead
-    s.time_of("thomson_scattering/te")             # time axis matching s["thomson_scattering/te"]
+    s.time_of("thomson_scattering/t_e/data")             # time axis matching s["thomson_scattering/t_e/data"]
 
 Colours follow the conventions: L-mode black, H-mode magenta; NINO and SILO
 baffle colours as in the MATLAB scripts. Use `shot.color(by)` with by in
@@ -31,10 +31,6 @@ BAFFLE_COLORS = {"NINO": NINO_COL, "SILO": SILO_COL}
 CYCLE = ["tab:blue", "tab:orange", "tab:green", "tab:red", "tab:purple",
          "tab:brown", "tab:cyan", "tab:olive", "tab:gray", "tab:pink"]
 MARKERS = ["o", "s", "^", "v", "D", "P", "X", "<", ">", "*"]
-
-
-_UPSTREAM_NEW = re.compile(r"thomson_scattering/separatrix/(d?[nt]e)")
-_UPSTREAM_OLD = re.compile(r"thomson_scattering/(d?[nt]e)_u")
 
 
 class Unavailable(KeyError):
@@ -67,15 +63,8 @@ class Shot:
 
     # ---- access -----------------------------------------------------------
     def _resolve(self, path):
-        """Old files store the TS upstream values as thomson_scattering/{ne,dne,te,dte}_u, new ones
-        as thomson_scattering/separatrix/{ne,dne,te,dte}; accept either spelling on either layout."""
-        if self._exists(path):
-            return path
-        m = _UPSTREAM_NEW.fullmatch(path.strip("/"))
-        alt = f"thomson_scattering/{m.group(1)}_u" if m else None
-        if alt is None and (m := _UPSTREAM_OLD.fullmatch(path.strip("/"))):
-            alt = f"thomson_scattering/separatrix/{m.group(1)}"
-        return alt if alt and self._exists(alt) else path
+        """Hook for renamed paths (none at the moment)."""
+        return path
 
     def has(self, path):
         return self._exists(self._resolve(path))
@@ -121,21 +110,21 @@ class Shot:
         path = self._resolve(path)
         with h5py.File(self.path, "r") as f:
             for g in self._ancestors(path):
-                if "t" in f[g] and isinstance(f[g]["t"], h5py.Dataset):
-                    return f[g]["t"][()]
+                if "time" in f[g] and isinstance(f[g]["time"], h5py.Dataset):
+                    return f[g]["time"][()]
         return self.t
 
     def _slow_group(self, path):
         """Group (path) on the slow grid that `path` belongs to, or None. A slow group has a `t`
-        equal to `t_slow`; it also has t_sample / measured if its samples are held (TS, CXRS, IR,
+        equal to `t_slow`; it also has time_sample / measured if its samples are held (TS, CXRS, IR,
         MANTIS, DSS), otherwise (bolometer, FIR, LIUQE) its values are means over each slow bin."""
         if path not in self._slow_cache:
             found = None
             if self.time_mode == "elm" and self.t_slow is not None:
                 with h5py.File(self.path, "r") as f:
                     for g in self._ancestors(path):
-                        if "t" in f[g] and isinstance(f[g]["t"], h5py.Dataset):
-                            tg = f[g]["t"][()]
+                        if "time" in f[g] and isinstance(f[g]["time"], h5py.Dataset):
+                            tg = f[g]["time"][()]
                             if tg.size == self.t_slow.size and np.allclose(tg, self.t_slow):
                                 found = g
                             break                        # the nearest group with a `t` decides
@@ -154,15 +143,15 @@ class Shot:
 
     def _to_common(self, path, a):
         """Slow-grid data -> fast grid: every fast frame takes the real sample nearest in time
-        (no interpolation); NaN farther than 2 sampling steps. `t_sample` / `measured` are
+        (no interpolation); NaN farther than 2 sampling steps. `time_sample` / `measured` are
         recomputed on the fast grid. Arrays without the slow time axis are returned as is."""
         g = self._slow_group(path)
         name = path.rsplit("/", 1)[-1]
-        t_slow_grp = self._read(g + "/t")
+        t_slow_grp = self._read(g + "/time")
         with h5py.File(self.path, "r") as f:
-            held = "t_sample" in f[g]
+            held = "time_sample" in f[g]
         if not held:                                       # bin means: repeat the nearest slow frame
-            if name == "t":
+            if name == "time":
                 return self.t
             axes = [i for i, n in enumerate(np.shape(a)) if n == t_slow_grp.size]
             if not axes or a.dtype.kind not in "fiu":
@@ -170,7 +159,7 @@ class Shot:
             k = np.clip(np.rint((self.t - t_slow_grp[0]) / np.median(np.diff(t_slow_grp))).astype(int),
                         0, t_slow_grp.size - 1)
             return np.take(a, k, axis=axes[0])
-        tsam, meas = self._read(g + "/t_sample"), self._read(g + "/measured").astype(bool)
+        tsam, meas = self._read(g + "/time_sample"), self._read(g + "/measured").astype(bool)
         src = np.flatnonzero(meas)                         # one frame per real sample
         if src.size == 0:
             return a
@@ -180,9 +169,9 @@ class Shot:
         j = np.where(np.abs(self.t - ts_src[lo]) <= np.abs(ts_src[hi] - self.t), lo, hi)
         step = np.median(np.diff(ts_src)) if ts_src.size > 1 else np.inf
         ok = np.abs(self.t - ts_src[j]) <= 2 * step
-        if name == "t":
+        if name == "time":
             return self.t
-        if name == "t_sample":
+        if name == "time_sample":
             return np.where(ok, ts_src[j], np.nan)
         if name == "measured":                             # fast frame nearest to each sample
             out = np.zeros(self.t.size, np.uint8)

@@ -35,10 +35,10 @@ in auto mode). `shotdb.load(path)` shows slow data on the fast grid by default; 
 each group on its own grid (`shot.time_of(path)`).
 
 ### CIII front (MANTIS)
-`camera_visible/CIII_cam1/vpar` (if the MANTIS struct has it) is the parallel velocity of the ions that emit the
+`camera_visible/camera_1/spectral_line/CIII/parallel_ion_velocity` (if the MANTIS struct has it) is the parallel velocity of the ions that emit the
 light, i.e. C2+ for the CIII camera, reconstructed with coherence imaging spectroscopy (CIS), on the same triangles
-as `emi`.
-The database stores the reconstructed CIII emissivity (`camera_visible/CIII_cam1/emi` on the triangle mesh + `grid`)
+as the emissivity.
+The database stores the reconstructed CIII emissivity (`camera_visible/camera_1/spectral_line/CIII/emissivity` on the triangle mesh `camera_visible/camera_1/grid`)
 and the equilibrium (`equilibrium/psi`, lower X-point `r_xpt`, `z_xpt`), **not** the front position: its definition
 involves analysis choices, so it is computed from the emissivity when needed.
 

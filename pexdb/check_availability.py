@@ -23,7 +23,7 @@ In the VALVE column the table prints the names of the valves that have data (V1,
 
 --diag takes the column names of the table (BOLO, FIR, VALVE, TS, LP, HIR, VIR, BAR, APG, MANTIS,
 LIUQE, CXRS, DSS, HEAT, WALL), IDS group names, or any path inside the file
-(e.g. spectrometer_visible/sys12). Exit status: 0 if every requested diagnostic is OK or PARTIAL in
+(e.g. spectrometer_visible/system_12). Exit status: 0 if every requested diagnostic is OK or PARTIAL in
 every file (with --strict: only OK), 1 otherwise, so it can be used in scripts.
 
 From Python:
@@ -43,13 +43,13 @@ import numpy as np
 # default columns: label -> path inside the file
 COLUMNS = {
     "BOLO": "bolometer", "FIR": "interferometer", "VALVE": "gas_injection", "TS": "thomson_scattering",
-    "LP": "langmuir_probes", "HIR": "camera_ir/HIR", "VIR": "camera_ir/VIR", "BAR": "barometry/barometer",
+    "LP": "langmuir_probes", "HIR": "camera_ir/horizontal_camera", "VIR": "camera_ir/vertical_camera", "BAR": "barometry/baratron_gauges",
     "APG": "barometry/pressure_gauges", "MANTIS": "camera_visible", "LIUQE": "equilibrium",
     "CXRS": "charge_exchange", "DSS": "spectrometer_visible", "HEAT": "heating", "WALL": "wall",
 }
 ALIASES = {"HEATING": "HEAT", "IR": "HIR", "TCV": None}
 # not measurements: coordinates, time stamps, geometry. Ignored when deciding whether data are present.
-COORD_DATASETS = {"t", "t_sample", "measured", "r", "z", "probes", "chn", "channel_name", "ch_ok", "rho",
+COORD_DATASETS = {"t", "time", "time_sample", "measured", "r", "z", "probes", "chn", "channel_name", "ch_ok", "validity", "rho",
                   "distance_separatrix_midplane", "b_field_angle", "etendue", "r_values", "z_values",
                   "r_mean", "z_mean", "area", "width_x1", "width_x2", "surface"}
 GEOMETRY_GROUPS = {"position", "grid", "line_of_sight", "detector", "aperture", "port", "exit_position",
