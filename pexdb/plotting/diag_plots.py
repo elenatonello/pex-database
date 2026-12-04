@@ -257,7 +257,7 @@ def plot_geometry(shots, layers=GEOMETRY_LAYERS, with_equilibrium=True, t=1.0):
                           "tab:orange" if good else "tab:red", "-" if good else ":", 0.9)
         if "bolo" in layers and s.has("bolometer/line_of_sight/first_point/r"):
             p = "bolometer/"
-            has = ~np.isnan(s[p + "channels"]).all(axis=0)         # channels with data in this shot
+            has = ~np.isnan(s[p + "brightness"]).all(axis=0)         # channels with data in this shot
             for good in (True, False):
                 m = has == good
                 if m.any():
@@ -535,7 +535,7 @@ def heating_total(s):
 
 def power_summary(shots, color_by="auto", t_range=(0.6, 1.6)):
     """All powers [kW] on one plot, colour = shot:
-    P_in = ohmic+ECRH+NBI (filled), core radiated power (bolometer power_core,
+    P_in = ohmic+ECRH+NBI (filled), core radiated power (bolometer power_radiated_inside_lcfs,
     open), NBI alone (x, only if non-zero) and P_in - P_rad,core (dashed line)."""
     fig, ax = plt.subplots(figsize=(7, 4.2))
     nbi_used = False
@@ -551,7 +551,7 @@ def power_summary(shots, color_by="auto", t_range=(0.6, 1.6)):
             ax.plot(s.t, s["heating/power_nbi"] * 1e-3, color=c, marker="x", ms=4, ls="none")
             nbi_used = True
         try:
-            prad = s["bolometer/power_core"] * 1e-3
+            prad = s["bolometer/power_radiated_inside_lcfs"] * 1e-3
         except Unavailable as ex:
             pt._warn(s, "P_rad,core", ex)
             continue
@@ -581,7 +581,7 @@ def power_summary(shots, color_by="auto", t_range=(0.6, 1.6)):
 
 def power_balance_vs_density(shots, x="necore", color_by="auto", t_range=(0.6, 1.6)):
     """Total input power (ohmic+ECRH+NBI, filled), total power on the targets
-    (IR HIR+VIR, open) and total radiated power (bolometer power_tot, x) [kW] and
+    (IR HIR+VIR, open) and total radiated power (bolometer power_radiated_total, x) [kW] and
     their output sum targets + P_rad (dashed line, in time order), colour = shot, against the Thomson line-average density (x='necore') or
     time (x='t')."""
     fig, ax = plt.subplots(figsize=(7.5, 4.5))
@@ -596,13 +596,13 @@ def power_balance_vs_density(shots, x="necore", color_by="auto", t_range=(0.6, 1
         for get, kw in ((lambda: heating_total(s), dict(marker=s.marker, color=c)),
                         (lambda: s["camera_ir/horizontal_camera/total_power"] + s["camera_ir/vertical_camera/total_power"],
                          dict(marker=s.marker, facecolors="none", edgecolors=c)),
-                        (lambda: s["bolometer/power_tot"], dict(marker="x", color=c))):
+                        (lambda: s["bolometer/power_radiated_total"], dict(marker="x", color=c))):
             try:
                 ax.scatter(xv[m], (get() * 1e-3)[m], s=18, **kw)
             except Unavailable as ex:
                 pt._warn(s, "power", ex)
         try:                                           # output: targets + total radiation
-            out = (s["camera_ir/horizontal_camera/total_power"] + s["camera_ir/vertical_camera/total_power"] + s["bolometer/power_tot"]) * 1e-3
+            out = (s["camera_ir/horizontal_camera/total_power"] + s["camera_ir/vertical_camera/total_power"] + s["bolometer/power_radiated_total"]) * 1e-3
             ok = m & np.isfinite(xv) & np.isfinite(out)
             ax.plot(xv[ok], out[ok], color=c, ls="--", lw=1)
         except Unavailable as ex:

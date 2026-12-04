@@ -49,7 +49,7 @@ COLUMNS = {
 }
 ALIASES = {"HEATING": "HEAT", "IR": "HIR", "TCV": None}
 # not measurements: coordinates, time stamps, geometry. Ignored when deciding whether data are present.
-COORD_DATASETS = {"t", "time", "time_sample", "measured", "r", "z", "probes", "chn", "channel_name", "ch_ok", "validity", "rho",
+COORD_DATASETS = {"t", "time", "time_sample", "measured", "r", "z", "probes", "chn", "channel_id", "channel_name", "ch_ok", "validity", "rho",
                   "distance_separatrix_midplane", "b_field_angle", "etendue", "r_values", "z_values",
                   "r_mean", "z_mean", "area", "width_x1", "width_x2", "surface"}
 GEOMETRY_GROUPS = {"position", "grid", "line_of_sight", "detector", "aperture", "port", "exit_position",

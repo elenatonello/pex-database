@@ -387,18 +387,19 @@ def d_bolo(m):
             chn, channels, geometry = np.asarray(b.chn), sig, {}
         else:
             channels[:, [pos[int(n)] for n in np.asarray(b.chn)]] = sig
+    unit = clean_unit(getattr(b, "dim", "")).replace("m2", "m^2")
     return {
         "time": T_FRAMES,
-        "channels": channels,                             # (t, channel); NaN = no data
-        "channels_units": str(b.dim),
-        "chn": chn,
-        "emi": resample(b.emi, time_for(b, np.shape(b.emi)[2], ("t_emi", "t", "t_LOS", "t_tot")), 2),   # (R, Z, t)
-        "emi_units": "W/m3",                              # assumed
+        # line-integrated radiated power density of each chord (brightness), (t, channel); NaN = no data
+        "brightness": channels, **({"brightness_units": unit} if unit else {}),
+        "channel_id": chn,                                # TCV channel number (channel_name is its label)
+        # reconstructed radiated power density, (R, Z, t)
+        "power_density": resample(b.emi, time_for(b, np.shape(b.emi)[2], ("t_emi", "t", "t_LOS", "t_tot")), 2),
         "r": b.R, "z": b.Z,
         **{out: resample(getattr(b, src), time_for(b, np.size(getattr(b, src)), ("t", "t_tot", "t_LOS", "t_emi")), 0)
-           for out, src in {"power_core": "p_cor", "power_div": "p_div", "power_xpt": "p_xpt"}.items()},
-        "power_tot": resample(b.p_tot, time_for(b, np.size(b.p_tot), ("t_tot", "t", "t_LOS", "t_emi")), 0),
-        "power_units": "W",                               # assumed
+           for out, src in {"power_radiated_inside_lcfs": "p_cor", "power_radiated_divertor": "p_div",
+                            "power_radiated_xpoint": "p_xpt"}.items()},
+        "power_radiated_total": resample(b.p_tot, time_for(b, np.size(b.p_tot), ("t_tot", "t", "t_LOS", "t_emi")), 0),
         **geometry,
     }
 
@@ -1437,7 +1438,9 @@ UNITS = {
     "distance_separatrix_midplane": "m", "rho": "-",
     "power": "W", "total_power": "W", "power_tot": "W", "power_core": "W", "power_div": "W", "power_xpt": "W",
     "power_ohmic": "W", "power_ecrh": "W", "power_nbi": "W", "power_mhd": "W", "energy_mhd": "J",
-    "power_flux_perpendicular": "W/m^2", "power_flux_parallel": "W/m^2", "width": "m", "thickness": "m", "emissivity": "photons/m^3", "parallel_ion_velocity": "m/s", "emi": "W/m^3",
+    "power_flux_perpendicular": "W/m^2", "power_flux_parallel": "W/m^2", "width": "m", "thickness": "m", "emissivity": "photons/m^3", "parallel_ion_velocity": "m/s", "emi": "W/m^3", "power_density": "W/m^3",
+    **{n: "W" for n in ("power_radiated_inside_lcfs", "power_radiated_divertor", "power_radiated_xpoint",
+                        "power_radiated_total")},
     "psi": "Wb", "psi_axis": "Wb",
     "n_e_average_inside_lcfs": "m^-3", "n_e": "m^-3", "t_e": "eV",
     "v_floating": "V", "j_i_saturation": "A/m^2", "j_i_saturation_sigma": "A/m^2",
@@ -1448,7 +1451,8 @@ UNITS_BY_PARENT = {("n_e", "data"): "m^-3", ("n_e", "error"): "m^-3", ("t_e", "d
                    ("n_e_line_average", "data"): "m^-3", ("n_e_line_average", "error"): "m^-3",     # interferometer (line-averaged)
                    ("n_e_line", "data"): "m^-2", ("n_e_line", "error"): "m^-2",     # (line-integrated)
                    }
-UNITS_ASSUMED = {"power_flux_perpendicular", "power_flux_parallel", "total_power", "parallel_ion_velocity", "emi", "psi", "psi_axis", "j_i_saturation", "j_i_saturation_sigma", "j_i_parallel", "j_i_parallel_sigma", "b_field_angle", "Ti", "ni", "vi",
+UNITS_ASSUMED = {"power_flux_perpendicular", "power_flux_parallel", "total_power", "parallel_ion_velocity", "emi", "power_density", "brightness", "power_radiated_inside_lcfs",
+                 "power_radiated_divertor", "power_radiated_xpoint", "power_radiated_total", "psi", "psi_axis", "j_i_saturation", "j_i_saturation_sigma", "j_i_parallel", "j_i_parallel_sigma", "b_field_angle", "Ti", "ni", "vi",
                  "v_floating", "Ti_err", "power_core", "power_div", "power_tot", "power_xpt", "power"}
 
 
