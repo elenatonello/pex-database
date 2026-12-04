@@ -680,7 +680,7 @@ def d_mantis(m):
                         # and the equilibrium by pexdb.ciii_front.
                         **sample_info(c.t), "spectral_line": {}}
             ref[cam] = (np.asarray(c.t, float), np.asarray(g.R_values, float))
-        elif (np.shape(c.t) != ref[cam][0].shape or not np.allclose(c.t, ref[cam][0])
+        elif (np.shape(c.t) != ref[cam][0].shape or not np.allclose(c.t, ref[cam][0], rtol=0, atol=1e-4)   # lines differ by ~1 us
               or np.shape(g.R_values) != ref[cam][1].shape or not np.allclose(g.R_values, ref[cam][1])):
             raise ValueError(f"MANTIS {k}: time axis or mesh differs from the other lines of {cam}")
         vpar = mantis_vpar(c)
