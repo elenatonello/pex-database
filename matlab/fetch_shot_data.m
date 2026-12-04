@@ -40,7 +40,8 @@ end
 
 DSSdata_fit = DSS_GetFitResultsMDS(shot);
 
-EdgeData = get_edge_data(shot, [], 'l', {'TS', 'MANTIS', 'DSS', 'APG', 'BAR', 'VALVE', 'IR', 'BOLO'},'MANTIS_front_type',2);
+EdgeData = get_edge_data(shot, [], 'l', {'TS', 'MANTIS', 'DSS', 'APG', 'BAR', 'VALVE', 'IR', 'BOLO'}, ...
+	   'MANTIS_front_type',2, 'TS_YAG_averaging',true);
 FIRdata  = fir_getdata(shot);
 heating  = get_edge_data(shot, [], '', {'HEATING'});
 if dtMhd > 0
