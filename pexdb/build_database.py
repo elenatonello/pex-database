@@ -481,18 +481,26 @@ def d_lp(m):
     fast = MODE == "elm" and hasattr(L, "Jsat2") and hasattr(L, "time2")
 
     def subset(sel):
+        """j_i_parallel = ion saturation current density along B (the quantity fitted); j_i_saturation =
+        its projection on the target surface, j_i_parallel * |sin(b_field_angle)| (angle in degrees: the
+        same factor as in power_flux_perpendicular = gamma * T_e * j_i_saturation)."""
         d = {"probes": probes[sel],
              "position": {"r": pos[sel, 0], "z": pos[sel, 1]}}
-        if fast:                       # 1 ms ion saturation current density, on the fast grid
-            d["fast"] = {"time": T_FRAMES,
-                         "j_i_saturation": resample(np.asarray(L.Jsat2)[sel], L.time2, 1),
-                         "j_i_saturation_sigma": resample(np.asarray(L.Jsat2_std)[sel], L.time2, 1)}
         for out_n, arr in [("b_field_angle", L.ang),
                            ("distance_separatrix_midplane", L.dsep_mid),
                            ("t_e", fit.Te), ("n_e", fit.dens),
-                           ("v_floating", fit.Vfl), ("j_i_saturation", fit.Jsat),
-                           ("rho", L.rho_psi), ("Pperp", fit.Pperp)]:   # last two: no IDS field
+                           ("v_floating", fit.Vfl), ("j_i_parallel", fit.Jsat),
+                           ("rho", L.rho_psi), ("power_flux_perpendicular", fit.Pperp)]:
             d[out_n] = crop(np.asarray(arr)[sel], L.time, 1)[0]         # (probe, t)
+        d["j_i_saturation"] = d["j_i_parallel"] * np.abs(np.sin(np.deg2rad(d["b_field_angle"])))
+        if fast:                       # 1 ms ion saturation current density, on the fast grid
+            jp = resample(np.asarray(L.Jsat2)[sel], L.time2, 1)
+            sp = resample(np.asarray(L.Jsat2_std)[sel], L.time2, 1)
+            # the 10 ms angle samples are interpolated in time on the fast grid
+            ang = np.array([np.interp(T_FRAMES, t_lp, a) for a in d["b_field_angle"]]).reshape(-1, T_FRAMES.size)
+            s_ = np.abs(np.sin(np.deg2rad(ang)))
+            d["fast"] = {"time": T_FRAMES, "j_i_parallel": jp, "j_i_parallel_sigma": sp,
+                         "j_i_saturation": jp * s_, "j_i_saturation_sigma": sp * s_}
         return d
 
     return {"time": t_lp, "time_resampling": "none (native samples)",
@@ -1426,14 +1434,15 @@ UNITS = {
     "power_flux_perpendicular": "W/m^2", "power_flux_parallel": "W/m^2", "width": "m", "thickness": "m", "emissivity": "photons/m^3", "parallel_ion_velocity": "m/s", "emi": "W/m^3",
     "psi": "Wb", "psi_axis": "Wb",
     "n_e_average_inside_lcfs": "m^-3", "n_e": "m^-3", "t_e": "eV",
-    "v_floating": "V", "j_i_saturation": "A/m^2", "j_i_saturation_sigma": "A/m^2", "Ti_err": "eV",
+    "v_floating": "V", "j_i_saturation": "A/m^2", "j_i_saturation_sigma": "A/m^2",
+    "j_i_parallel": "A/m^2", "j_i_parallel_sigma": "A/m^2", "b_field_angle": "deg", "Ti_err": "eV",
 }
 UNITS_BY_PARENT = {("n_e", "data"): "m^-3", ("n_e", "error"): "m^-3", ("t_e", "data"): "eV", ("t_e", "error"): "eV",
                    ("t_i", "data"): "eV", ("t_i", "error"): "eV",                          # ion temperature (DSS)
                    ("n_e_line_average", "data"): "m^-3", ("n_e_line_average", "error"): "m^-3",     # interferometer (line-averaged)
                    ("n_e_line", "data"): "m^-2", ("n_e_line", "error"): "m^-2",     # (line-integrated)
                    }
-UNITS_ASSUMED = {"power_flux_perpendicular", "power_flux_parallel", "total_power", "parallel_ion_velocity", "emi", "psi", "psi_axis", "j_i_saturation", "j_i_saturation_sigma", "Ti", "ni", "vi",
+UNITS_ASSUMED = {"power_flux_perpendicular", "power_flux_parallel", "total_power", "parallel_ion_velocity", "emi", "psi", "psi_axis", "j_i_saturation", "j_i_saturation_sigma", "j_i_parallel", "j_i_parallel_sigma", "b_field_angle", "Ti", "ni", "vi",
                  "v_floating", "Ti_err", "power_core", "power_div", "power_tot", "power_xpt", "power"}
 
 

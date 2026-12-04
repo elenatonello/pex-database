@@ -678,7 +678,7 @@ def ir_qperp_profiles(shots, times=(0.8, 1.0, 1.2), targets=("HIR", "VIR"), colo
 
 
 def lp_vs_ir_qperp(shot, times=(0.7, 0.8, 0.9), ir_window=0.005, targets=("inner", "outer")):
-    """q_perp [MW/m^2] from the Langmuir probes (`Pperp` = gamma*Te*jsat*|sin(angle)|, native 10 ms
+    """q_perp [MW/m^2] from the Langmuir probes (`power_flux_perpendicular` = gamma*Te*jsat*|sin(angle)|, native 10 ms
     samples, nearest sample to each time) and from the IR cameras (median and 16-84 % range over
     +-`ir_window` [s] around the same sample time, which smooths the ELMs), against distance to the
     separatrix at the midplane [mm]. One row per target, one column per time."""
@@ -688,7 +688,7 @@ def lp_vs_ir_qperp(shot, times=(0.7, 0.8, 0.9), ir_window=0.005, targets=("inner
     tl = shot["langmuir_probes/time"]
     for i, tg in enumerate(targets):
         base, cam = f"langmuir_probes/{tg}_target/", f"camera_ir/{IR_GROUP[cams[tg]]}/"
-        P = shot[base + "Pperp"] * IR_QPERP_SCALE
+        P = shot[base + "power_flux_perpendicular"] * IR_QPERP_SCALE
         xl = shot[base + "distance_separatrix_midplane"] * 1e3
         Q, xi, ti = shot[cam + "power_flux_perpendicular"] * IR_QPERP_SCALE, shot[cam + "distance_separatrix_midplane"] * 1e3, shot.t_of(cam + "power_flux_perpendicular")
         for j, t in enumerate(times):
@@ -859,15 +859,14 @@ def lp_jsat_interelm_average(shot, t_range=(0.9, 1.0), targets=("outer", "inner"
                              excl=(0.0005, 0.004), elm_window=(0.0003, 0.0007), dx=1.0, perp=True, axes=None):
     """Statistical inter-ELM average of the Langmuir-probe ion saturation current density [kA/m^2]
     against the distance to the separatrix at the midplane [mm], one panel per target.
-    Uses the fast probe data (`langmuir_probes/<target>_target/fast/j_i_saturation`, 0.1 ms grid). The
-    probe positions (10 ms samples) are interpolated in time on the fast grid. ELMs are the IR power peaks
+    Uses the fast probe data (`langmuir_probes/<target>_target/fast/j_i_{saturation,parallel}`, 0.1 ms grid).
+    The probe positions (10 ms samples) are interpolated in time on the fast grid. ELMs are the IR power peaks
     (ir_elm_peaks, camera `elm_cam`); frames within [t_peak - excl[0], t_peak + excl[1]] are dropped
     (the Jsat tail after an ELM is longer than the IR one). Each frame is interpolated on a common grid
     (step `dx` [mm]); lines = mean over inter-ELM frames, light band +-1 sigma, dark band s.e.m.;
     dashed = mean over the ELM peak frames (t_peak -elm_window[0] .. +elm_window[1]); dotted = all frames.
-    perp=True: the stored j_i_saturation is parallel to B; it is projected on the target normal with
-    |sin(b_field_angle)| (angle in degrees, 10 ms samples interpolated in time), as in the stored Pperp.
-    perp=False: parallel j_sat as stored."""
+    perp=True: j_i_saturation, the current density projected on the target (j_i_parallel x |sin(b_field_angle)|,
+    as in power_flux_perpendicular). perp=False: j_i_parallel, along B."""
     if axes is None:
         fig, axes = plt.subplots(1, len(targets), figsize=(5.2 * len(targets), 4.2), squeeze=False)
         axes = axes[0]
@@ -876,15 +875,13 @@ def lp_jsat_interelm_average(shot, t_range=(0.9, 1.0), targets=("outer", "inner"
     te = ir_elm_peaks(shot, elm_cam)
     for ax, tg in zip(axes, targets):
         base = f"langmuir_probes/{tg}_target/"
-        J = shot[base + "fast/j_i_saturation"] * 1e-3                       # (probe, t) kA/m^2
-        t = shot.t_of(base + "fast/j_i_saturation")
+        jname = "fast/j_i_saturation" if perp else "fast/j_i_parallel"
+        J = shot[base + jname] * 1e-3                                       # (probe, t) kA/m^2
+        t = shot.t_of(base + jname)
         ts = shot["langmuir_probes/time"]
         ds = shot[base + "distance_separatrix_midplane"] * 1e3              # (probe, 10 ms samples)
         x = np.array([np.interp(t, ts, d) for d in ds])                     # (probe, t)
         J = np.where(J > 0, J, np.nan)
-        if perp:
-            ang = np.array([np.interp(t, ts, a) for a in shot[base + "b_field_angle"]])   # deg
-            J = J * np.abs(np.sin(np.deg2rad(ang)))
         dt = t[:, None] - te[None, :]
         elm = ((dt >= -excl[0]) & (dt <= excl[1])).any(axis=1)
         pkf = ((dt >= -elm_window[0]) & (dt <= elm_window[1])).any(axis=1)
