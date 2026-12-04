@@ -1,4 +1,4 @@
-function S = fetch_shot_data(shot, baffle, window, dtMhd)
+function S = fetch_shot_data(shot, baffle, window, dtMhd, outDir)
 %FETCH_SHOT_DATA  Retrieve all experimental data needed by build_database.py for one shot.
 %   S = fetch_shot_data(shot) returns a struct with the fields
 %   CXRSdata, LPdata, EdgeData, FIRdata, heating, wall, shot
@@ -10,15 +10,30 @@ function S = fetch_shot_data(shot, baffle, window, dtMhd)
 %   (default [0.6 1.0]) with step dtMhd [s] (see fetch_mhd_energy). Default dtMhd = 0: not
 %   computed (L-mode shots do not need it, and LIUQE at 0.2 ms is slow); build_pex_database
 %   fetches it separately, only for ELMy shots.
+%   S = fetch_shot_data(shot, baffle, window, dtMhd, outDir): if <outDir>/LP_<shot>.mat exists (the folder where
+%   the hdf5 file is saved), the Langmuir probe data are loaded from it (variable LP, or LPdata) instead of
+%   being fetched with LP_MDSdld.
 
 if nargin < 2 || isempty(baffle), baffle = baffle_for_shot(shot); end
 if nargin < 3 || isempty(window), window = [0.6 1.0]; end
 if nargin < 4 || isempty(dtMhd),  dtMhd  = 0; end
+if nargin < 5, outDir = ''; end
 
 CXRSdata    = CXRS_load_MDS(shot, 1, 'result', [], 0, 0);
 LPdata = struct;
+lpFile = '';
+if ~isempty(outDir), lpFile = fullfile(outDir, sprintf('LP_%d.mat', shot)); end
 try
-    LPdata = LP_MDSdld(shot);
+    if ~isempty(lpFile) && isfile(lpFile)
+        fprintf('[%d] Langmuir probes: using %s\n', shot, lpFile);
+        L = load(lpFile);
+        if isfield(L, 'LP'), LPdata = L.LP;
+        elseif isfield(L, 'LPdata'), LPdata = L.LPdata;
+        else, error('%s has neither variable LP nor LPdata', lpFile);
+        end
+    else
+        LPdata = LP_MDSdld(shot);
+    end
 catch err
     warning('fetch_shot_data:LP', '[%d] no Langmuir probe data: %s', shot, err.message);
 end

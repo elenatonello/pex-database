@@ -61,7 +61,7 @@ for shot = shots(:)'
     cleanup = onCleanup(@() delete_files({tmp, tmpMhd}));   % removed even on error / Ctrl-C
     try
         fprintf('[%d] fetching...\n', shot);
-        S = fetch_shot_data(shot, o.Baffle);           % without dW_MHD/dt: only ELMy shots need it
+        S = fetch_shot_data(shot, o.Baffle, [], 0, outDir);           % without dW_MHD/dt: only ELMy shots need it
         save(tmp, '-struct', 'S', '-v7');              % -v7: readable by scipy.io.loadmat
         clear S                                        % free memory before calling python
 
