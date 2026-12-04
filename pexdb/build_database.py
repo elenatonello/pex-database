@@ -366,7 +366,13 @@ def d_bolo(m):
     b = need_available(get(get(m, "EdgeData"), "BOLO"), "BOLO")
     # the bolometer traces are not always on one time base (t, t_LOS, t_tot, t_emi may differ in
     # length in some shots): each array takes the time vector that has its length
-    sig = resample(b.signals, time_for(b, np.shape(b.signals)[0], ("t", "t_LOS", "t_tot", "t_emi")), 0)
+    signals = np.asarray(b.signals)
+    nt = {np.size(getattr(b, k)) for k in ("t", "t_LOS", "t_tot", "t_emi") if hasattr(b, k)}
+    if signals.ndim == 2 and signals.shape[0] not in nt and signals.shape[1] in nt:
+        # some shots store the signals as (channel, t) instead of (t, channel)
+        print(f"  note: bolometer signals {signals.shape} are (channel, t): transposed")
+        signals = signals.T
+    sig = resample(signals, time_for(b, np.shape(signals)[0], ("t", "t_LOS", "t_tot", "t_emi")), 0)
     ident, geometry = bolo_geometry(b)
     if ident is None:                                      # no geometry: measured channels only
         chn, channels = np.asarray(b.chn), sig
