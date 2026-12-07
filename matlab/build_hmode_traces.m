@@ -1,16 +1,17 @@
 function build_hmode_traces(shots, outDir, window, yagAveraging)
 %BUILD_HMODE_TRACES  Small HDF5 files with only the time traces of the n_e,av / heating figure.
 %   build_hmode_traces(90834, '/path/to/hmode_traces')
-%   build_hmode_traces(90834, outDir, [0.6 1.6], true)
+%   build_hmode_traces(77040, outDir, [0.6 1.6], true)
 %
 %   Writes <outDir>/shot_<N>.h5 with n_e,av (TS), ohmic / ECRH / NBI power, Ip and B0 on the
 %   ELM-mode time grids (see pexdb/build_hmode_traces.py). outDir must NOT be the database folder:
 %   the files have the same names as the database ones.
 %   window        time window [s]                       (default [0.6 1.6])
-%   yagAveraging  'TS_YAG_averaging' of get_edge_data   (default true, as in fetch_shot_data)
+%   yagAveraging  'TS_YAG_averaging' of get_edge_data   (default false: true is only for old
+%                 3-laser TS data, and fails in get_edge_data for shots such as 90834)
 
 if nargin < 3 || isempty(window), window = [0.6 1.6]; end
-if nargin < 4 || isempty(yagAveraging), yagAveraging = true; end
+if nargin < 4 || isempty(yagAveraging), yagAveraging = false; end
 
 script = fullfile(fileparts(fileparts(mfilename('fullpath'))), 'pexdb', 'build_hmode_traces.py');
 if ~isfolder(outDir), mkdir(outDir); end
