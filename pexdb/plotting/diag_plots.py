@@ -434,12 +434,9 @@ def _geometry_layers(s):
         ("bolometer LOS", "bolometer", "tab:blue",
          seg("bolometer/line_of_sight", lw=0.3, alpha=0.5)),
         ("DSS LOS", "spectrometer_visible", "tab:orange", dss_los(lw=0.8)),
-        ("LP outer target", "langmuir_probes", "tab:purple",
-         pts("langmuir_probes/outer_target/position", marker="o", ms=3, zorder=4)),
-        ("LP inner target", "langmuir_probes", "tab:pink",
-         pts("langmuir_probes/inner_target/position", marker="o", ms=3, zorder=4)),
-        ("LP embedded", "langmuir_probes", "0.5",
-         pts("langmuir_probes/embedded/position", marker=".", ms=2, zorder=4)),
+        # "embedded" holds all the probes (the inner / outer target groups are subsets of it)
+        ("Langmuir probes", "langmuir_probes", "tab:pink",
+         pts("langmuir_probes/embedded/position", marker="o", ms=3, zorder=4)),
         ("pressure gauge ports", "barometry", "tab:brown", pressure("pressure_gauges")),
         ("IR HIR", "camera_ir", "darkcyan", ir_camera("HIR", lw=3, alpha=0.7)),
         ("IR VIR", "camera_ir", "teal", ir_camera("VIR", lw=3, alpha=0.7)),
@@ -476,8 +473,8 @@ def plot_geometry(shots, t=1.0, with_equilibrium=True, layers=None):
     boxes have the same size whatever is drawn.
 
     layers: draw only these entries (None = all), by label: 'Thomson', 'CXRS',
-    'FIR chords', 'bolometer LOS', 'DSS LOS', 'LP outer target', 'LP inner target',
-    'LP embedded', 'pressure gauge ports', 'IR HIR', 'IR VIR', 'gas valve', 'MANTIS FOV'."""
+    'FIR chords', 'bolometer LOS', 'DSS LOS', 'Langmuir probes',
+    'pressure gauge ports', 'IR HIR', 'IR VIR', 'gas valve', 'MANTIS FOV'."""
     if layers is not None:
         known = [l[0] for l in _geometry_layers(shots[0])]
         bad = [l for l in layers if l not in known]

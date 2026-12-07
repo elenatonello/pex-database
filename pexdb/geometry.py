@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Poloidal geometry of the diagnostics, in two figures (one panel per shot, with wall and LCFS):
 
-  Figure 1 (plasma):    Thomson, CXRS, Langmuir probes (inner / outer target / embedded), FIR chords,
+  Figure 1 (plasma):    Thomson, CXRS, Langmuir probes, FIR chords,
                         IR cameras VIR and HIR
   Figure 2 (radiation): bolometer lines of sight, MANTIS field of view, DSS lines of sight,
                         pressure gauge ports, gas valve
@@ -22,7 +22,7 @@ from pexdb import shotdb
 from pexdb.plotting import diag_plots as dp
 
 SETS = {
-    "plasma": ["Thomson", "CXRS", "LP outer target", "LP inner target", "LP embedded", "FIR chords",
+    "plasma": ["Thomson", "CXRS", "Langmuir probes", "FIR chords",
                "IR HIR", "IR VIR"],
     "radiation": ["bolometer LOS", "MANTIS FOV", "DSS LOS", "pressure gauge ports", "gas valve"],
 }
