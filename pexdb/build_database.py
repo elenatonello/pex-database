@@ -715,6 +715,67 @@ def lower_xpoint_series(q):
     return np.where(has, r[i, cols], np.nan), np.where(has, z[i, cols], np.nan)
 
 
+# units of the datasets of d_equilibrium (TCV LIUQE, COCOS 17); "constraints" names also give
+# <name>_measured / _reconstructed, and <name>_weight is 1/units^2
+EQUILIBRIUM_UNITS = {
+    "vacuum_toroidal_field": {"b0": "T"},
+    "global_quantities": {
+        "area": "m^2", "beta_normal": "-", "beta_pol": "-", "beta_tor": "-", "energy_mhd": "J", "ip": "A",
+        "li_3": "-", "r_axis": "m", "z_axis": "m", "psi_axis": "Wb", "psi_boundary": "Wb", "q_95": "-",
+        "q_axis": "-", "q_min": "-", "q_min_rho_tor_norm": "-", "volume": "m^3", "b_field_axis": "T"},
+    "boundary": {
+        "elongation": "-", "minor_radius": "m", "triangularity": "-", "triangularity_lower": "-",
+        "triangularity_upper": "-", "r_geometric_axis": "m", "z_geometric_axis": "m", "r_lcfs": "m",
+        "z_lcfs": "m", "n_x_point": "-", "r_x_point": "m", "z_x_point": "m"},
+    "profiles_1d": {
+        "rho_pol": "-", "dpressure_dpsi": "Pa/Wb", "f_df_dpsi": "T^2.m^2/Wb", "f": "T.m", "phi": "Wb",
+        "pressure": "Pa", "q": "-", "rho_tor": "m", "rho_tor_norm": "-", "rho_volume_norm": "-",
+        "volume": "m^3", "psi": "Wb", "gm1": "m^-2", "gm9": "m^-1", "j_tor": "A/m^2", "j_parallel": "A/m^2"},
+    "profiles_2d": {"r": "m", "z": "m", "psi": "Wb", "b_field_r": "T", "b_field_z": "T", "b_field_tor": "T"},
+    "constraints": {"time_measurement": "s", "bpol_probe": "T", "flux_loop": "Wb", "ip": "A",
+                    "diamagnetic_flux": "Wb", "pf_current": "A"},
+}
+EQUILIBRIUM_STATIC = {("profiles_1d", "rho_pol"), ("profiles_2d", "r"), ("profiles_2d", "z")}   # + *_weight
+
+
+def d_equilibrium(m):
+    """Extra groups of `equilibrium` from the struct of matlab/fetch_equilibrium.m, on the frames of the
+    parent `equilibrium/time` (time is the last axis of every time-dependent array). {} if the source has none."""
+    eq = getattr(m, "equilibrium", None)
+    if not hasattr(eq, "time"):
+        return {}
+    t = np.asarray(eq.time, float).ravel()
+    out = {"cocos": int(eq.cocos)}
+    for group, units in EQUILIBRIUM_UNITS.items():
+        src = getattr(eq, group, None)
+        g = {}
+        for name in getattr(src, "_fieldnames", []):
+            v = getattr(src, name)
+            if name == "pf_current_name":
+                g[name] = [str(x).strip() for x in np.atleast_1d(v)]
+                continue
+            if name == "r0":
+                g["r0"], g["r0_units"] = float(v), "m"
+                continue
+            if name.endswith("_weight") or (group, name) in EQUILIBRIUM_STATIC:
+                data = np.asarray(v, float)
+            else:
+                try:
+                    data = resample(v, t, np.ndim(v) - 1)
+                except (Missing, ValueError, IndexError) as e:
+                    print(f"  WARNING: equilibrium/{group}/{name} skipped: {e}")
+                    continue
+                if name == "n_x_point":
+                    data = np.round(data)
+            g[name] = data
+            base = re.sub("_(measured|reconstructed|weight)$", "", name)
+            if base in units:
+                g[name + "_units"] = f"({units[base]})^-2" if name.endswith("_weight") else units[base]
+        if g:
+            out[group] = g
+    return out
+
+
 def d_liuqe(m):
     q = need_available(get(get(m, "EdgeData"), "LIUQE"), "LIUQE")
     rx, zx = lower_xpoint_series(q)
@@ -727,7 +788,8 @@ def d_liuqe(m):
             "rho": resample(q.rho, q.t, 2),
             **rs(q, ["r_axis", "z_axis", "psi_axis"], q.t, 0),
             "r_contour": resample(q.r_contour, q.t, 1),   # LCFS, (point, t)
-            "z_contour": resample(q.z_contour, q.t, 1)}
+            "z_contour": resample(q.z_contour, q.t, 1),
+            **d_equilibrium(m)}
 
 
 def clean_unit(u, default=""):

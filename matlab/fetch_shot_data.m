@@ -2,7 +2,8 @@ function S = fetch_shot_data(shot, baffle, window, dtMhd, outDir)
 %FETCH_SHOT_DATA  Retrieve all experimental data needed by build_database.py for one shot.
 %   S = fetch_shot_data(shot) returns a struct with the fields
 %   CXRSdata, LPdata, EdgeData, FIRdata, heating, wall, shot
-%   (the same variables that used to be saved in STRUCTexp.mat).
+%   (the same variables that used to be saved in STRUCTexp.mat), plus equilibrium
+%   (see fetch_equilibrium).
 %   S = fetch_shot_data(shot, baffle) forces the baffle ('NINO'/'SILO');
 %   by default it is looked up in config/baffles.csv.
 %   S = fetch_shot_data(shot, baffle, window, dtMhd) with dtMhd > 0 also computes the MHD
@@ -65,6 +66,13 @@ EdgeData.DSS.geom      = dss_geom();
 EdgeData.DSS           = dss_addTi(EdgeData.DSS, DSSdata_fit);
 EdgeData.IR.geom       = ir_geom();
 
+equilibrium = struct;
+try
+    equilibrium = fetch_equilibrium(shot);
+catch err
+    warning('fetch_shot_data:equilibrium', '[%d] no extended equilibrium data: %s', shot, err.message);
+end
+
 % Wall / vessel description
 mdsconnect('tcvdata.epfl.ch');
 cleanup = onCleanup(@() mdsclose());          % close the tree even if something below fails
@@ -81,6 +89,7 @@ wall.baffle        = baffle;
 
 S = struct('CXRSdata', CXRSdata, 'LPdata', LPdata, 'EdgeData', EdgeData, ...
            'FIRdata', FIRdata, 'heating', heating, 'wall', wall, 'shot', shot);
+S.equilibrium = equilibrium;
 end
 
 

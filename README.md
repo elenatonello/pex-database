@@ -34,6 +34,13 @@ in the file (`elmy`, `elm_frequency`, `elm_detection`, `elm_times`) and printed 
 in auto mode). `shotdb.load(path)` shows slow data on the fast grid by default; `grid="native"` gives
 each group on its own grid (`shot.time_of(path)`).
 
+### Equilibrium
+Besides the basic LIUQE fields, `matlab/fetch_equilibrium.m` reads what `tcv_get_ids_equilibrium` reads, stored in
+`equilibrium/{vacuum_toroidal_field, global_quantities, boundary, profiles_1d, profiles_2d, constraints}`.
+Arrays have time as the last axis. TCV LIUQE conventions (COCOS 17), no COCOS transform, psi = 0 on the separatrix
+(add `global_quantities/psi_boundary` for the absolute value). Quantities that could not be read are warned about
+during the fetch and are absent. Files built before this need `'Overwrite', true`.
+
 ### CIII front (MANTIS)
 `camera_visible/camera_1/spectral_line/CIII/parallel_ion_velocity` (if the MANTIS struct has it) is the parallel velocity of the ions that emit the
 light, i.e. C2+ for the CIII camera, reconstructed with coherence imaging spectroscopy (CIS), on the same triangles
