@@ -192,10 +192,10 @@ def map_grid(shots, getter, times, label="", cmap="inferno", vmax=None, log=Fals
                 else:
                     pc = ax.pcolormesh(d["r"], d["z"], v.T, cmap=cmap, norm=norm, shading="auto")
             draw_wall(ax, s)
-            if overlay_equilibrium and s.has("equilibrium/r_contour"):
-                ax.plot(s["equilibrium/r_contour"][:, k], s["equilibrium/z_contour"][:, k],
+            if overlay_equilibrium and s.has("equilibrium/boundary/r_lcfs"):
+                ax.plot(s["equilibrium/boundary/r_lcfs"][:, k], s["equilibrium/boundary/z_lcfs"][:, k],
                         color="c", lw=1)
-                ax.plot(s["equilibrium/r_axis"][k], s["equilibrium/z_axis"][k], "c+")
+                ax.plot(s["equilibrium/global_quantities/r_axis"][k], s["equilibrium/global_quantities/z_axis"][k], "c+")
             ax.autoscale_view()
             if i == 0:
                 ax.set_title(f"t = {tt:.2f} s", fontsize=10)

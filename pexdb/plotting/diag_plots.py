@@ -231,9 +231,9 @@ def plot_geometry(shots, layers=GEOMETRY_LAYERS, with_equilibrium=True, t=1.0):
     for ax, s in zip(axes[0], shots):
         ax.set_aspect("equal")
         pt.draw_wall(ax, s)
-        if with_equilibrium and s.has("equilibrium/r_contour"):
+        if with_equilibrium and s.has("equilibrium/boundary/r_lcfs"):
             k = s.frame(t)
-            ax.plot(s["equilibrium/r_contour"][:, k], s["equilibrium/z_contour"][:, k], color="0.3", lw=1.4)
+            ax.plot(s["equilibrium/boundary/r_lcfs"][:, k], s["equilibrium/boundary/z_lcfs"][:, k], color="0.3", lw=1.4)
         legend = []
 
         def lines(name, r0, z0, r1, z1, color, ls="-", lw=0.7):
@@ -496,9 +496,9 @@ def plot_geometry(shots, t=1.0, with_equilibrium=True, layers=None):
                 draw(ax, color).set_label(label)
             except Unavailable:
                 missing.append(label)
-        if with_equilibrium and s.has("equilibrium/r_contour"):
+        if with_equilibrium and s.has("equilibrium/boundary/r_lcfs"):
             k = s.frame(t)
-            ax.plot(s["equilibrium/r_contour"][:, k], s["equilibrium/z_contour"][:, k], color="0.3", lw=1.4,
+            ax.plot(s["equilibrium/boundary/r_lcfs"][:, k], s["equilibrium/boundary/z_lcfs"][:, k], color="0.3", lw=1.4,
                     label=f"LCFS t={t:.2f}s")
         if extent:
             ax.set_xlim(extent[:2])

@@ -21,6 +21,8 @@ import warnings
 import numpy as np
 import h5py
 
+from pexdb.shotdb import OLD_PATHS
+
 
 def fmt(v):
     """Compact text for an attribute value."""
@@ -153,8 +155,9 @@ def shot_type(f):
     """[(key, value)] describing the shot: description, signed mean Ip and Bt over the window, baffle."""
     a = f.attrs
     rows = [("description", a.get("description") or {"L": "L-mode", "H": "H-mode"}.get(a.get("regime", ""), "?"))]
-    for label, path, scale, unit, fmt_ in (("Ip", "equilibrium/ip", 1e3, "kA", "+.0f"),
-                                           ("Bt", "equilibrium/b0", 1, "T", "+.2f")):
+    for label, path, scale, unit, fmt_ in (("Ip", "equilibrium/global_quantities/ip", 1e3, "kA", "+.0f"),
+                                           ("Bt", "equilibrium/vacuum_toroidal_field/b0", 1, "T", "+.2f")):
+        path = path if path in f else OLD_PATHS[path]                # files with the old flat names
         if path in f and np.isfinite(np.nanmean(f[path][()])):
             rows.append((label, f"{np.nanmean(f[path][()]) / scale:{fmt_}} {unit}"))
     if "baffle" in a:

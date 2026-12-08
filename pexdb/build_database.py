@@ -726,7 +726,8 @@ EQUILIBRIUM_UNITS = {
     "boundary": {
         "elongation": "-", "minor_radius": "m", "triangularity": "-", "triangularity_lower": "-",
         "triangularity_upper": "-", "r_geometric_axis": "m", "z_geometric_axis": "m", "r_lcfs": "m",
-        "z_lcfs": "m", "n_x_point": "-", "r_x_point": "m", "z_x_point": "m"},
+        "z_lcfs": "m", "n_x_point": "-", "r_x_point": "m", "z_x_point": "m",
+        "r_lower_x_point": "m", "z_lower_x_point": "m"},
     "profiles_1d": {
         "rho_pol": "-", "dpressure_dpsi": "Pa/Wb", "f_df_dpsi": "T^2.m^2/Wb", "f": "T.m", "phi": "Wb",
         "pressure": "Pa", "q": "-", "rho_tor": "m", "rho_tor_norm": "-", "rho_volume_norm": "-",
@@ -739,13 +740,13 @@ EQUILIBRIUM_STATIC = {("profiles_1d", "rho_pol"), ("profiles_2d", "r"), ("profil
 
 
 def d_equilibrium(m):
-    """Extra groups of `equilibrium` from the struct of matlab/fetch_equilibrium.m, on the frames of the
-    parent `equilibrium/time` (time is the last axis of every time-dependent array). {} if the source has none."""
+    """Groups of `equilibrium` from the struct of matlab/fetch_equilibrium.m, on the frames of
+    `equilibrium/time` (time is the last axis of every time-dependent array). {} if the source has none."""
     eq = getattr(m, "equilibrium", None)
     if not hasattr(eq, "time"):
         return {}
     t = np.asarray(eq.time, float).ravel()
-    out = {"cocos": int(eq.cocos)}
+    out = {}
     for group, units in EQUILIBRIUM_UNITS.items():
         src = getattr(eq, group, None)
         g = {}
@@ -776,20 +777,56 @@ def d_equilibrium(m):
     return out
 
 
-def d_liuqe(m):
-    q = need_available(get(get(m, "EdgeData"), "LIUQE"), "LIUQE")
+def basic_equilibrium(q, pb):
+    """The part of `equilibrium` that EdgeData.LIUQE provides, in the same layout as d_equilibrium. pb: psi at
+    the boundary on the frames, added to the LIUQE psi (which is relative to the boundary)."""
     rx, zx = lower_xpoint_series(q)
-    return {"time": T_FRAMES, "r": q.R, "z": q.Z,
-            # lower X-point [m] (NaN if none), used by pexdb.ciii_front
-            "r_xpt": resample(rx, q.t, 0), "z_xpt": resample(zx, q.t, 0),
-            "psi": resample(q.psi, q.t, 2),               # (R, Z, t)
+    return {
+        "vacuum_toroidal_field": {"b0": resample(q.b_zero, q.t, 0), "b0_units": "T"},
+        "global_quantities": {
             "ip": resample(q.i_p, q.t, 0), "ip_units": "A",
-            "b0": resample(q.b_zero, q.t, 0), "b0_units": "T",   # vacuum toroidal field
-            "rho": resample(q.rho, q.t, 2),
-            **rs(q, ["r_axis", "z_axis", "psi_axis"], q.t, 0),
-            "r_contour": resample(q.r_contour, q.t, 1),   # LCFS, (point, t)
-            "z_contour": resample(q.z_contour, q.t, 1),
-            **d_equilibrium(m)}
+            **rs(q, ["r_axis", "z_axis"], q.t, 0),
+            "psi_axis": resample(q.psi_axis, q.t, 0) + pb, "psi_axis_units": "Wb",
+            "psi_boundary": pb, "psi_boundary_units": "Wb"},
+        "boundary": {
+            "r_lcfs": resample(q.r_contour, q.t, 1), "r_lcfs_units": "m",          # (point, t)
+            "z_lcfs": resample(q.z_contour, q.t, 1), "z_lcfs_units": "m",
+            # lower X-point [m] (NaN if none), used by pexdb.ciii_front
+            "r_lower_x_point": resample(rx, q.t, 0), "r_lower_x_point_units": "m",
+            "z_lower_x_point": resample(zx, q.t, 0), "z_lower_x_point_units": "m"},
+        "profiles_2d": {
+            "r": np.asarray(q.R, float), "z": np.asarray(q.Z, float),
+            "psi": resample(q.psi, q.t, 2) + pb, "psi_units": "Wb",               # (R, Z, t)
+            "rho": resample(q.rho, q.t, 2)},
+    }
+
+
+def d_liuqe(m):
+    """equilibrium/{time, vacuum_toroidal_field, global_quantities, boundary, profiles_1d, profiles_2d,
+    constraints}. Taken from matlab/fetch_equilibrium.m; EdgeData.LIUQE gives rho, the lower X-point and anything
+    the former lacks. psi is absolute (separatrix at global_quantities/psi_boundary), or relative to the boundary
+    (psi_boundary = 0, attribute psi_reference = 'boundary') if the source has no psi_boundary."""
+    q = getattr(getattr(m, "EdgeData", None), "LIUQE", None)
+    if q is not None and getattr(q, "available", 1) == 0:
+        q = None
+    full = d_equilibrium(m)
+    if q is None and not full:
+        raise Missing("LIUQE not available")
+    pb = full.get("global_quantities", {}).get("psi_boundary")
+    reference = "boundary" if pb is None else "absolute"
+    base = {} if q is None else basic_equilibrium(q, np.zeros(N_FRAMES) if pb is None else pb)
+    f2d = full.get("profiles_2d", {})
+    if base and "psi" in f2d:                          # rho must be on the same (R, Z) grid as psi
+        b2d = base["profiles_2d"]
+        if not all(f2d[k].shape == b2d[k].shape and np.allclose(f2d[k], b2d[k], atol=1e-4) for k in ("r", "z")):
+            print("  WARNING: equilibrium/profiles_2d/rho dropped: EdgeData.LIUQE uses another (R, Z) grid")
+            del b2d["rho"]
+    out = {"time": T_FRAMES, "cocos": 17, "psi_reference": reference}
+    for group in EQUILIBRIUM_UNITS:
+        g = {**base.get(group, {}), **full.get(group, {})}
+        if g:
+            out[group] = g
+    return out
 
 
 def clean_unit(u, default=""):

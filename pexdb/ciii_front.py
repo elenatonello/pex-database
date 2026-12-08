@@ -40,7 +40,7 @@ MANTIS emissivity is integrated along the DSS lines of sight (poloidal-plane cho
 sampling) and treated the same way (`front_synthetic`). Outer leg only.
 
 Not verified against an independent measurement of the front; compared with DSS CIII chords, see
-README / the DSS notes. The X-point is read from equilibrium/{r_xpt, z_xpt} when the database holds it,
+README / the DSS notes. The X-point is read from equilibrium/boundary/{r,z}_lower_x_point when the database holds it,
 otherwise computed from psi (saddle point below the axis; agrees with LIUQE to a few mm in the flat top).
 """
 import numpy as np
@@ -259,16 +259,17 @@ def build_CL(s):
             **{n: np.asarray(s[c + n], float) for n in ("sFrontInner", "sFrontOuter", "lInner", "lOuter")
                if s.has(c + n)},
             **({"vpar": np.asarray(s[ln + "parallel_ion_velocity"], float)} if s.has(ln + "parallel_ion_velocity") else {}))        # legacy stored fronts (old files only); vpar if the file has it
-    te = np.asarray(s.time_of("equilibrium/psi"), float)
-    psi = np.asarray(s["equilibrium/psi"], float)                      # (R, Z, t)
-    R, Z = np.asarray(s["equilibrium/r"], float), np.asarray(s["equilibrium/z"], float)
-    if s.has("equilibrium/r_xpt") and s.has("equilibrium/z_xpt"):       # stored by the database build
-        xr, xz_ = np.asarray(s["equilibrium/r_xpt"], float), np.asarray(s["equilibrium/z_xpt"], float)
+    te = np.asarray(s.time_of("equilibrium/profiles_2d/psi"), float)
+    # (R, Z, t), relative to the boundary: the separatrix is psi = 0 everywhere in this module
+    psi = np.asarray(s["equilibrium/profiles_2d/psi"], float) - s.psi_boundary()[None, None, :]
+    R, Z = np.asarray(s["equilibrium/profiles_2d/r"], float), np.asarray(s["equilibrium/profiles_2d/z"], float)
+    if s.has("equilibrium/boundary/r_lower_x_point") and s.has("equilibrium/boundary/z_lower_x_point"):       # stored by the database build
+        xr, xz_ = np.asarray(s["equilibrium/boundary/r_lower_x_point"], float), np.asarray(s["equilibrium/boundary/z_lower_x_point"], float)
         bad = ~np.isfinite(xr) | ~np.isfinite(xz_)
     else:
         xr, xz_, bad = np.full(te.size, np.nan), np.full(te.size, np.nan), np.ones(te.size, bool)
     if bad.any():                                                        # older files, or no X-point stored
-        zax = np.asarray(s["equilibrium/z_axis"], float)
+        zax = np.asarray(s["equilibrium/global_quantities/z_axis"], float)
         for k in np.flatnonzero(bad):
             xr[k], xz_[k] = lower_xpoint(R, Z, psi[:, :, k], zax[k])
     L = _NS(psi=psi, R=R, Z=Z, t=te, r_xpts=np.vstack([xr, xr]), z_xpts=np.vstack([xz_, xz_]))
@@ -292,7 +293,7 @@ def ciii_front(s, w=None, ds=None, sigma=None, tmed=None, xz=None, alpha=None, d
       <leg>_lo, _hi, _med, _alt   only with uncertainty=True: 16th / 84th percentile and median of the
                       front over the ENSEMBLE of analysis variants, and the median of the previous rule
                       (reference = overall maximum); [m from the target], see ciii_front_uncertainty
-    Needs camera_visible/camera_1/spectral_line/CIII and equilibrium/{psi,r,z,z_axis} (+ r_xpt, z_xpt if stored).
+    Needs camera_visible/camera_1/spectral_line/CIII and equilibrium/profiles_2d/{psi,r,z}, global_quantities/z_axis (+ boundary/{r,z}_lower_x_point if stored).
     Optional w, ds, sigma [bins], tmed [frames], xz, alpha override the module constants (W, DS, SIGMA,
     TMED, XZ, ALPHA); the 50 % threshold (FRAC) is fixed.
     By default only the MANTIS front is computed (a few seconds per shot). dss=True adds the DSS front

@@ -33,6 +33,16 @@ CYCLE = ["tab:blue", "tab:orange", "tab:green", "tab:red", "tab:purple",
 MARKERS = ["o", "s", "^", "v", "D", "P", "X", "<", ">", "*"]
 
 
+# equilibrium/ path -> name in files built before the IDS-like layout (in those, psi is relative to the
+# boundary and there is no psi_boundary: Shot.psi_boundary() gives 0 for them)
+OLD_PATHS = {"equilibrium/" + new: "equilibrium/" + old for new, old in (
+    ("vacuum_toroidal_field/b0", "b0"), ("global_quantities/ip", "ip"),
+    ("global_quantities/r_axis", "r_axis"), ("global_quantities/z_axis", "z_axis"),
+    ("global_quantities/psi_axis", "psi_axis"), ("boundary/r_lcfs", "r_contour"), ("boundary/z_lcfs", "z_contour"),
+    ("boundary/r_lower_x_point", "r_xpt"), ("boundary/z_lower_x_point", "z_xpt"),
+    ("profiles_2d/r", "r"), ("profiles_2d/z", "z"), ("profiles_2d/psi", "psi"), ("profiles_2d/rho", "rho"))}
+
+
 class Unavailable(KeyError):
     """Requested path is missing or belongs to an unavailable diagnostic."""
 
@@ -63,7 +73,10 @@ class Shot:
 
     # ---- access -----------------------------------------------------------
     def _resolve(self, path):
-        """Hook for renamed paths (none at the moment)."""
+        """The path actually in the file: the old name (OLD_PATHS) if the file predates the new one."""
+        old = OLD_PATHS.get(path.strip("/"))
+        if old and not self._exists(path) and self._exists(old):
+            return old
         return path
 
     def has(self, path):
@@ -191,6 +204,14 @@ class Shot:
         path = self._resolve(path)
         with h5py.File(self.path, "r") as f:
             return f[path.strip("/")].attrs.get(name, default)
+
+    def psi_boundary(self):
+        """psi on the separatrix at every equilibrium frame (time axis of equilibrium/profiles_2d/psi);
+        zeros for files whose psi is relative to the boundary."""
+        path = "equilibrium/global_quantities/psi_boundary"
+        if self.has(path):
+            return np.asarray(self[path], float)
+        return np.zeros(self.time_of("equilibrium/profiles_2d/psi").size)
 
     def wall(self):
         """dict name -> (r, z) of the stored wall contours (e.g. 'vessel', 'tiles');

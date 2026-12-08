@@ -8,7 +8,7 @@ ELM mode (heating on the 0.1 ms grid, TS held on the 5 ms grid), so shotdb reads
 
     thomson_scattering/{time, n_e_average_inside_lcfs, time_sample, measured}
     heating/{time, power_ohmic, power_ecrh, power_nbi, ...}
-    equilibrium/{time, ip, b0}
+    equilibrium/{time, global_quantities/ip, vacuum_toroidal_field/b0}
 """
 import os
 import sys
@@ -41,8 +41,9 @@ def convert(src, out_dir, t0=0.6, t1=1.6):
 
     bd.set_hold(False)
     q = bd.need_available(bd.get(m.EdgeData, "LIUQE"), "LIUQE")
-    eq = {"time": bd.T_FRAMES, "ip": bd.resample(q.i_p, q.t, 0), "b0": bd.resample(q.b_zero, q.t, 0),
-          "ip_units": "A", "b0_units": "T"}
+    eq = {"time": bd.T_FRAMES,
+          "global_quantities": {"ip": bd.resample(q.i_p, q.t, 0), "ip_units": "A"},
+          "vacuum_toroidal_field": {"b0": bd.resample(q.b_zero, q.t, 0), "b0_units": "T"}}
 
     bd.set_grid("fast")
     heating = bd.d_heating(m)

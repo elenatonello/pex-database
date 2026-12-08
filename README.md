@@ -35,18 +35,26 @@ in auto mode). `shotdb.load(path)` shows slow data on the fast grid by default; 
 each group on its own grid (`shot.time_of(path)`).
 
 ### Equilibrium
-Besides the basic LIUQE fields, `matlab/fetch_equilibrium.m` reads what `tcv_get_ids_equilibrium` reads, stored in
-`equilibrium/{vacuum_toroidal_field, global_quantities, boundary, profiles_1d, profiles_2d, constraints}`.
-Arrays have time as the last axis. TCV LIUQE conventions (COCOS 17), no COCOS transform, psi = 0 on the separatrix
-(add `global_quantities/psi_boundary` for the absolute value). Quantities that could not be read are warned about
-during the fetch and are absent. Files built before this need `'Overwrite', true`.
+`matlab/fetch_equilibrium.m` reads what `tcv_get_ids_equilibrium` reads; arrays have time as the last axis.
+
+    equilibrium/time
+    equilibrium/vacuum_toroidal_field/   r0, b0
+    equilibrium/global_quantities/       ip, r_axis, z_axis, psi_axis, psi_boundary, q_95, ...
+    equilibrium/boundary/                r_lcfs, z_lcfs, r_x_point, z_x_point, r_lower_x_point, z_lower_x_point, shape
+    equilibrium/profiles_1d/             rho_pol, psi, q, pressure, j_tor, ...
+    equilibrium/profiles_2d/             r, z, psi, rho, b_field_r, b_field_z, b_field_tor
+    equilibrium/constraints/             <signal>_measured, _reconstructed, _weight
+
+COCOS 17 (as IMAS DD4). psi is absolute: the separatrix is at `global_quantities/psi_boundary`, so use
+`psi - shot.psi_boundary()` where 0 on the separatrix is wanted. Quantities that could not be read are absent.
+Files built before this layout still open: `shotdb` falls back to their old names (`OLD_PATHS`).
 
 ### CIII front (MANTIS)
 `camera_visible/camera_1/spectral_line/CIII/parallel_ion_velocity` (if the MANTIS struct has it) is the parallel velocity of the ions that emit the
 light, i.e. C2+ for the CIII camera, reconstructed with coherence imaging spectroscopy (CIS), on the same triangles
 as the emissivity.
 The database stores the reconstructed CIII emissivity (`camera_visible/camera_1/spectral_line/CIII/emissivity` on the triangle mesh `camera_visible/camera_1/grid`)
-and the equilibrium (`equilibrium/psi`, lower X-point `r_xpt`, `z_xpt`), **not** the front position: its definition
+and the equilibrium (`equilibrium/profiles_2d/psi`, lower X-point `equilibrium/boundary/{r,z}_lower_x_point`), **not** the front position: its definition
 involves analysis choices, so it is computed from the emissivity when needed.
 
     from pexdb import shotdb, ciii_front

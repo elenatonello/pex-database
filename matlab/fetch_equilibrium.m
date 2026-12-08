@@ -4,9 +4,8 @@ function EQ = fetch_equilibrium(shot)
 %   global_quantities, boundary, constraints, profiles_1d and profiles_2d on the LIUQE time EQ.time,
 %   over the whole shot. Time is always the LAST dimension: (t), (rho, t), (channel, t), (R, Z, t).
 %
-%   Conventions are those of TCV LIUQE (COCOS 17): no COCOS transform is applied and psi is kept
-%   relative to the boundary (psi = 0 on the separatrix). Add global_quantities.psi_boundary to any
-%   psi to get the absolute value that tcv_get_ids_equilibrium stores.
+%   COCOS 17 (TCV LIUQE and IMAS DD4: no transform needed). As in tcv_get_ids_equilibrium, psi is
+%   absolute: the separatrix is at psi = global_quantities.psi_boundary (not 0).
 %   The factor 0.996 on f, f df/dpsi and phi is the same as in tcv_get_ids_equilibrium.
 %
 %   A quantity that cannot be read is left out and listed in EQ.errors; the others are still returned.
@@ -197,6 +196,18 @@ try
     C.pf_current_name = char([coils, repmat({'TOR_001'}, 1, 3)]);
 catch err
     note('constraints', err);
+end
+
+%% Absolute psi (LIUQE gives it relative to the boundary), as in tcv_get_ids_equilibrium
+if isfield(G, 'psi_boundary')
+    if isfield(G, 'psi_axis'), G.psi_axis = G.psi_axis + G.psi_boundary; end
+    if isfield(P, 'psi'),      P.psi      = P.psi + G.psi_boundary;      end
+    if isfield(M, 'psi'),      M.psi      = M.psi + reshape(G.psi_boundary, 1, 1, []); end
+else
+    % without the offset these cannot be stored consistently
+    if isfield(G, 'psi_axis'), G = rmfield(G, 'psi_axis'); end
+    if isfield(P, 'psi'),      P = rmfield(P, 'psi');      end
+    if isfield(M, 'psi'),      M = rmfield(M, 'psi');      end
 end
 
 EQ = struct('time', t, 'cocos', 17, 'vacuum_toroidal_field', vac, 'global_quantities', G, ...

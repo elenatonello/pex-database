@@ -15,7 +15,7 @@ a thick line; the tiles of a SILO shot include the baffles), the separatrix (psi
 boundary and both divertor legs), dashed flux surfaces rho = `core` (inside) and `sol` (outside the
 separatrix; rho = sqrt of the normalised poloidal flux), the magnetic axis (+) and the lower X-point (x).
 Separatrix and flux surfaces are clipped to the tile outline. The LIUQE map is coarse (28 x 65): it is
-spline-interpolated before contouring. The X-point is read from equilibrium/{r_xpt, z_xpt} when the file has
+spline-interpolated before contouring. The X-point is read from equilibrium/boundary/{r,z}_lower_x_point when the file has
 them, otherwise computed from psi.
 """
 import argparse
@@ -37,8 +37,8 @@ SOL = (1.02, 1.05, 1.1, 1.2, 1.3, 1.4)
 
 
 def _lower_xpoint(s, R, Z, psi, z_axis):
-    if s.has("equilibrium/r_xpt") and s.has("equilibrium/z_xpt"):
-        return np.asarray(s["equilibrium/r_xpt"], float), np.asarray(s["equilibrium/z_xpt"], float)
+    if s.has("equilibrium/boundary/r_lower_x_point") and s.has("equilibrium/boundary/z_lower_x_point"):
+        return np.asarray(s["equilibrium/boundary/r_lower_x_point"], float), np.asarray(s["equilibrium/boundary/z_lower_x_point"], float)
     xp = np.array([cf.lower_xpoint(R, Z, psi[:, :, k], z_axis[k]) for k in range(psi.shape[2])]).T
     return xp[0], xp[1]
 
@@ -59,16 +59,16 @@ def plot_equilibrium(shot, t=1.0, zoom="full", core=CORE, sol=SOL, colors=None, 
     else:
         c.update(colors or {})
     s = cf._native(shot)                           # ELM-mode files: the equilibrium on its own (5 ms) grid
-    te = np.asarray(s.time_of("equilibrium/psi"), float)
+    te = np.asarray(s.time_of("equilibrium/profiles_2d/psi"), float)
     k = int(np.argmin(abs(te - t)))
     if abs(te[k] - t) > 0.05:
         print(f"  WARNING: shot {s.shot}: closest equilibrium frame is at t = {te[k]:.3f} s (asked {t:g} s)")
-    Rc, Zc = np.asarray(s["equilibrium/r"], float), np.asarray(s["equilibrium/z"], float)
-    psi_all = np.asarray(s["equilibrium/psi"], float)
+    Rc, Zc = np.asarray(s["equilibrium/profiles_2d/r"], float), np.asarray(s["equilibrium/profiles_2d/z"], float)
+    psi_all = np.asarray(s["equilibrium/profiles_2d/psi"], float) - s.psi_boundary()[None, None, :]   # 0 on the separatrix
     R, Z = np.linspace(Rc[0], Rc[-1], 500), np.linspace(Zc[0], Zc[-1], 700)
     psi = RectBivariateSpline(Rc, Zc, psi_all[:, :, k])(R, Z)
-    rho = RectBivariateSpline(Rc, Zc, np.asarray(s["equilibrium/rho"], float)[:, :, k])(R, Z)
-    r_ax, z_ax = np.asarray(s["equilibrium/r_axis"], float), np.asarray(s["equilibrium/z_axis"], float)
+    rho = RectBivariateSpline(Rc, Zc, np.asarray(s["equilibrium/profiles_2d/rho"], float)[:, :, k])(R, Z)
+    r_ax, z_ax = np.asarray(s["equilibrium/global_quantities/r_axis"], float), np.asarray(s["equilibrium/global_quantities/z_axis"], float)
     rx, zx = _lower_xpoint(s, Rc, Zc, psi_all, z_ax)
 
     if ax is None:
