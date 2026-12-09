@@ -32,8 +32,8 @@ The time base is chosen automatically (--mode=auto, default): ELMy H-mode shots 
 data, see detect_elms) get the ELM-resolved base (0.6-1.0 s; heating, valve, pressure gauges and IR on a
 0.1 ms grid, everything else on a 5 ms grid, see configure()); all others the 40-frame base.
 --mode=elm / default force one; --elm is the same as --mode=elm. --regime forces the L/H label (and
-the base when --mode=auto). For L-mode shots the NBI power is stored as a constant mean over the
-window (see mean_power()).
+the base when --mode=auto). The NBI power is stored as a time trace (window average per frame) in
+all regimes.
 Output: <out_dir>/shot_<shot>.h5
 """
 import os
@@ -1320,16 +1320,7 @@ def d_heating(m):
                       f"(fetch it over the same window: build_pex_database 'Window')")
             out["time"] = T_FRAMES                           # one time axis for all sources
             out[f"step_{kind}_{src}"] = native_step(tt)   # [s] native sampling step of this trace
-            if src == "nbi" and regime == "L":
-                # L-mode: NBI is a (fast-modulated) diagnostic beam, much faster than the
-                # sampling, so keep the energy: constant mean power over the window.
-                p = mean_power(getattr(h, dname), getattr(h, tname))
-                out["power_nbi"] = np.full(N_FRAMES, p)
-                out["power_nbi_method"] = (f"L-mode: constant mean power = integral of the raw "
-                                           f"trace over {T_START}-{T_END} s / {T_END - T_START:g} s")
-                print(f"  NBI (L-mode): constant mean power {p:.4g} W over {T_START}-{T_END} s")
-            else:
-                out[f"{kind}_{src}"] = resample(getattr(h, dname), getattr(h, tname), 0)
+            out[f"{kind}_{src}"] = resample(getattr(h, dname), getattr(h, tname), 0)   # time trace (window average), also NBI in L-mode
     if "time" not in out:
         raise Missing("no heating sources")
     return out
