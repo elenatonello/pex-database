@@ -1730,7 +1730,7 @@ def detect_only(src, regime=None):
     if regime:
         print(f"ELMY={int(regime.strip().upper()[:1] == 'H')}  regime forced to {regime}")
         return
-    m = sio.loadmat(src, variable_names=["EdgeData", "LPdata", "heating"], squeeze_me=True,
+    m = sio.loadmat(src, variable_names=["EdgeData", "LPdata", "heating", "PDdata"], squeeze_me=True,
                     struct_as_record=False)
     m = type("M", (), {k: v for k, v in m.items() if not k.startswith("__")})()
     det = detect_elms(m)
