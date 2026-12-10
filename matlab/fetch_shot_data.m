@@ -1,7 +1,7 @@
 function S = fetch_shot_data(shot, baffle, window, dtMhd, outDir)
 %FETCH_SHOT_DATA  Retrieve all experimental data needed by build_database.py for one shot.
 %   S = fetch_shot_data(shot) returns a struct with the fields
-%   CXRSdata, LPdata, EdgeData, FIRdata, heating, wall, shot
+%   CXRSdata, LPdata, EdgeData, FIRdata, PDdata, heating, wall, shot
 %   (the same variables that used to be saved in STRUCTexp.mat), plus equilibrium
 %   (see fetch_equilibrium).
 %   S = fetch_shot_data(shot, baffle) forces the baffle ('NINO'/'SILO');
@@ -44,6 +44,12 @@ DSSdata_fit = DSS_GetFitResultsMDS(shot);
 EdgeData = get_edge_data(shot, [], 'l', {'TS', 'MANTIS', 'DSS', 'APG', 'BAR', 'VALVE', 'IR', 'BOLO'}, ...
 	   'MANTIS_front_type',2, 'TS_YAG_averaging',true);
 FIRdata  = fir_getdata(shot);
+PDdata = struct;                       % photodiodes (pd1 = D-alpha, the ELM monitor); 200 kHz
+try
+    PDdata = pd_get_data(shot);
+catch err
+    warning('fetch_shot_data:PD', '[%d] no photodiode data: %s', shot, err.message);
+end
 heating  = get_edge_data(shot, [], '', {'HEATING'});
 if dtMhd > 0
     M = fetch_mhd_energy(shot, window, dtMhd);
@@ -88,7 +94,7 @@ wall.RZv_ovessel   = vD.RZv_o;
 wall.baffle        = baffle;
 
 S = struct('CXRSdata', CXRSdata, 'LPdata', LPdata, 'EdgeData', EdgeData, ...
-           'FIRdata', FIRdata, 'heating', heating, 'wall', wall, 'shot', shot);
+           'FIRdata', FIRdata, 'PDdata', PDdata, 'heating', heating, 'wall', wall, 'shot', shot);
 S.equilibrium = equilibrium;
 end
 

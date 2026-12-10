@@ -24,7 +24,7 @@ Heating power is not used, so high-power L-modes are not mistaken for H-modes. T
 in the file (`elmy`, `elm_frequency`, `elm_detection`, `elm_times`) and printed during the build.
 
 * L-mode (no ELMs): 40 frames, 0.6-1.6 s, 10 ms windows.
-* ELMy H-mode: window 0.6-1.0 s. Heating, valve, pressure gauges and IR on a 0.1 ms grid (4001 frames),
+* ELMy H-mode: window 0.6-1.0 s. Heating, valve, pressure gauges, IR and photodiodes on a 0.1 ms grid (4001 frames),
   all other diagnostics on a 5 ms grid (81 frames, every 10th fast frame). TS, CXRS, MANTIS and
   DSS are not interpolated: each real sample is held on the nearest frames, and `t_sample` (time of
   the sample a frame holds) and `measured` (1 on one frame per real sample, 0 on repeats) are stored
@@ -48,6 +48,18 @@ each group on its own grid (`shot.time_of(path)`).
 COCOS 17 (as IMAS DD4). psi is absolute: the separatrix is at `global_quantities/psi_boundary`, so use
 `psi - shot.psi_boundary()` where 0 on the separatrix is wanted. Quantities that could not be read are absent.
 Files built before this layout still open: `shotdb` falls back to their old names (`OLD_PATHS`).
+
+### Spectrometers and photodiodes
+`spectrometer_visible` holds two sub-groups, laid out alike (`system_<N>/{time, line_of_sight, spectral_line/<line>/...}`):
+
+    spectrometer_visible/divertor_spectrometer/system_<N>/   DSS (emissivity, t_i); slow grid
+    spectrometer_visible/photodiode/system_<N>/              filtered photodiodes (pd<N>); fast grid
+
+Photodiodes (`pd_get_data`, 200 kHz) are bin-averaged onto the fast grid (0.1 ms in ELM mode). Each system has one
+line `spectral_line/<name>/` with `photon_count` [photon/s] and attributes `species`, `wavelength` [nm]; `line_of_sight/description`
+is a text label (e.g. "Top Down"). Channel 1 (`D_alpha`, top-down) is the best ELM monitor. Channels marked
+'Not Installed' are not saved (listed in `channels_not_installed`). Files built before this layout hold the DSS
+directly in `spectrometer_visible/system_<N>`; the readers handle both (`shotdb.dss_root`).
 
 ### CIII front (MANTIS)
 `camera_visible/camera_1/spectral_line/CIII/parallel_ion_velocity` (if the MANTIS struct has it) is the parallel velocity of the ions that emit the

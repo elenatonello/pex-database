@@ -50,6 +50,8 @@ from scipy.ndimage import gaussian_filter1d, median_filter
 from scipy.interpolate import RectBivariateSpline
 from scipy.spatial import cKDTree
 
+from pexdb.shotdb import dss_root
+
 W = 0.03          # half-width of the band around the separatrix [m]
 DS = 0.01         # bin size along the leg [m]
 SIGMA = 1.5       # gaussian smoothing along s [bins of DS]
@@ -331,9 +333,10 @@ def dss_base(s):
     if not s.diagnostics.get("spectrometer_visible", False):
         return None
     with h5py.File(s.path, "r") as f:
-        for k in sorted(f["spectrometer_visible"]):
-            if k.startswith("system_") and "spectral_line/CIII_trip/emissivity" in f["spectrometer_visible"][k]:
-                return f"spectrometer_visible/{k}/"
+        root = dss_root(f)
+        for k in sorted(f[root]):
+            if k.startswith("system_") and "spectral_line/CIII_trip/emissivity" in f[root][k]:
+                return f"{root}/{k}/"
     return None
 
 

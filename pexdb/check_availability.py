@@ -45,7 +45,7 @@ COLUMNS = {
     "BOLO": "bolometer", "FIR": "interferometer", "VALVE": "gas_injection", "TS": "thomson_scattering",
     "LP": "langmuir_probes", "HIR": "camera_ir/horizontal_camera", "VIR": "camera_ir/vertical_camera", "BAR": "barometry/baratron_gauges",
     "APG": "barometry/pressure_gauges", "MANTIS": "camera_visible", "LIUQE": "equilibrium",
-    "CXRS": "charge_exchange", "DSS": "spectrometer_visible", "HEAT": "heating", "WALL": "wall",
+    "CXRS": "charge_exchange", "DSS": "spectrometer_visible/divertor_spectrometer", "PD": "spectrometer_visible/photodiode", "HEAT": "heating", "WALL": "wall",
 }
 ALIASES = {"HEATING": "HEAT", "IR": "HIR", "TCV": None}
 # not measurements: coordinates, time stamps, geometry. Ignored when deciding whether data are present.
@@ -128,7 +128,9 @@ def assess(f, path):
 def check_file(path, columns=None):
     """{label: assess(...)} for the columns (default COLUMNS) of one file."""
     with h5py.File(path, "r") as f:
-        return {lab: assess(f, p) for lab, p in (columns or COLUMNS).items()}
+        old_dss = "spectrometer_visible/divertor_spectrometer" not in f and "spectrometer_visible" in f
+        return {lab: assess(f, "spectrometer_visible" if old_dss and p == COLUMNS["DSS"] else p)   # files before the split
+                for lab, p in (columns or COLUMNS).items()}
 
 
 def file_info(path):

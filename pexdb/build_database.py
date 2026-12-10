@@ -918,6 +918,11 @@ ELM_MAX_CV = 0.6               # max coefficient of variation of the intervals (
 ELM_STRONG = (15, 0.4)         # (min spikes, max cv): a train this clean is convincing on its own
 ELM_COINCIDENCE = 3e-3         # [s] spikes of two signals closer than this are the same event
 ELM_MIN_COINCIDENCE = 0.4      # fraction of spikes that must coincide between two signals
+# Photodiode D-alpha (pd1) is the reference ELM monitor: when it is usable it decides alone (the other signals are
+# only reported). Small precursor spikes are dropped (PD_MIN_REL) and a train must stand out of the baseline.
+PD_SIGNAL = "photodiode D-alpha"
+PD_MIN_REL = 0.5               # keep spikes at least this fraction of the 90th-percentile spike height
+PD_MIN_PROMINENCE = 0.5        # median spike height / baseline D-alpha must exceed this (ELMs are >> 1)
 
 
 def _running_median(y, size):
@@ -954,7 +959,7 @@ def _find_peaks(x, height, distance):
     return pk[keep]
 
 
-def spike_train(t, y, sign=1.0, window=None):
+def spike_train(t, y, sign=1.0, window=None, min_rel=None, refine=False):
     """ELM-like spikes in y(t) within `window` (default DETECT_WINDOW; sign=-1 for negative spikes).
 
     The signal is put on a uniform 1 ms grid (point-sampled if it is slower than that, maximum of
@@ -962,7 +967,9 @@ def spike_train(t, y, sign=1.0, window=None):
     subtracted and spikes above ELM_K sigmas are picked (sigma: robust noise level of the lower half
     of the residuals). Returns a dict with the spike times, their number, frequency (from the median
     interval), regularity (cv) and 'ok' (True if it looks like an ELM train), or a dict with 'reason'
-    if the signal cannot be used."""
+    if the signal cannot be used. min_rel: drop spikes smaller than this fraction of the 90th-percentile
+    spike height (precursors). refine: (fast signals) put each spike at the time of the raw maximum instead
+    of the start of its 1 ms bin. 'prominence': median spike height / median baseline."""
     y, t = align(np.asarray(y, float).ravel(), np.asarray(t, float).ravel())
     good = np.isfinite(t) & np.isfinite(y)
     t, y = t[good], y[good]
@@ -994,10 +1001,18 @@ def spike_train(t, y, sign=1.0, window=None):
     if not sigma > 0:
         return {"ok": False, "reason": "no fluctuations"}
     pk = _find_peaks(r, ELM_K * sigma, max(1, int(round(ELM_MIN_SEP / dt))))
+    if min_rel and pk.size:
+        pk = pk[r[pk] >= min_rel * np.percentile(r[pk], 90)]
+    inw = (tu[pk] >= w0) & (tu[pk] <= w1)
+    base = float(np.median((yu - r)[(tu >= w0) & (tu <= w1)]))
+    prom = float(np.median(r[pk][inw]) / base) if inw.any() and base > 0 else np.nan
     times = tu[pk]
+    if refine and step < 0.9e-3:
+        times = np.array([t[(t >= x) & (t < x + dt)][np.argmax(y[(t >= x) & (t < x + dt)])] if
+                          ((t >= x) & (t < x + dt)).any() else x for x in times])
     times = times[(times >= w0) & (times <= w1)]
     n = times.size
-    out = {"ok": False, "times": times, "n": n, "frequency": n / (w1 - w0), "cv": np.nan}
+    out = {"ok": False, "times": times, "n": n, "frequency": n / (w1 - w0), "cv": np.nan, "prominence": prom}
     if n >= 3:
         iv = np.diff(times)
         out["cv"] = float(np.std(iv) / np.mean(iv))
@@ -1007,6 +1022,19 @@ def spike_train(t, y, sign=1.0, window=None):
     if not out["ok"]:
         out["reason"] = f"{n} spikes ({out['frequency']:.0f} Hz), cv {out['cv']:.2f}: not an ELM train"
     return out
+
+
+def _pd_signal(m):
+    """(t, y) of the photodiode D-alpha signal pd1 (200 kHz), cropped to the detection window; None if absent."""
+    P = getattr(m, "PDdata", None)
+    try:
+        if str(np.atleast_1d(P.atom)[0]).strip() != "D" or str(np.atleast_1d(P.los)[0]).strip().lower() == PD_NOT_INSTALLED:
+            return None
+        t, y = np.asarray(P.t, float).ravel(), np.asarray(P.pd1, float).ravel()
+    except Exception:
+        return None
+    k = (t >= DETECT_WINDOW[0] - 0.1) & (t <= DETECT_WINDOW[1] + 0.1)
+    return (t[k], y[k]) if k.sum() > 50 else None
 
 
 def _elm_signals(m):
@@ -1106,11 +1134,18 @@ def detect_elms(m):
             res[name] = spike_train(t, y, sg)
         except Exception as e:                               # a bad trace must not stop the build
             res[name] = {"ok": False, "reason": f"{type(e).__name__}: {e}"}
+    pd = _pd_signal(m)
+    if pd is not None:
+        try:
+            res[PD_SIGNAL] = spike_train(*pd, min_rel=PD_MIN_REL, refine=True)
+        except Exception as e:
+            res[PD_SIGNAL] = {"ok": False, "reason": f"{type(e).__name__}: {e}"}
+        sigs.append((PD_SIGNAL, *pd, 1.0, True))
     divertor = {name: dv for name, _, _, _, dv in sigs}
     avail = {k: v for k, v in res.items() if "times" in v}          # usable (even if no ELMs)
     flagged = {k: v for k, v in avail.items() if v["ok"]}
     elmy, best, energy = False, None, None
-    kinds = {k: ("pressure" if k.startswith("APG") else "ir" if k.startswith("IR") else
+    kinds = {k: ("photodiode" if k == PD_SIGNAL else "pressure" if k.startswith("APG") else "ir" if k.startswith("IR") else
                  "jsat" if k.startswith("Jsat") else "bolometer" if k.startswith("bolo") else "energy")
              for k in res}
     if flagged:
@@ -1134,6 +1169,14 @@ def detect_elms(m):
                 divertor[k] and v["n"] >= ELM_STRONG[0] and v["cv"] <= ELM_STRONG[1] for k, v in flagged.items())
         else:
             elmy = confirmed or (coincide and energy["tstat"] <= -2.0)
+    pdr = res.get(PD_SIGNAL)
+    if pdr is not None and "times" in pdr:                   # the photodiode decides alone
+        elmy = bool(pdr["ok"] and pdr["prominence"] >= PD_MIN_PROMINENCE)
+        if pdr["ok"] and not elmy:
+            pdr["ok"], pdr["reason"] = False, f"spikes are only {pdr['prominence']:.2f} x the baseline: not ELMs"
+        flagged = {PD_SIGNAL: pdr} if elmy else {}
+        best = PD_SIGNAL if elmy else None
+        energy = elm_energy_drop(pdr["times"], m) if elmy else None
     parts = [f"{k}: {v['n']} spikes, {v['frequency']:.0f} Hz, cv {v['cv']:.2f}" if v.get("ok")
              else f"{k}: no ({v.get('reason', '?')})" for k, v in res.items()]
     if energy is not None:
@@ -1332,7 +1375,7 @@ DSS_Z_CHANNELS = 30                         # geom.rLos/zLos: column 0 is a (0,0
 
 
 def d_dss(m):
-    """Divertor spectroscopy, EdgeData.DSS -> spectrometer_visible/system_<N>, laid out like camera_visible:
+    """Divertor spectroscopy, EdgeData.DSS -> spectrometer_visible/divertor_spectrometer/system_<N>, laid out like camera_visible:
 
       system_<N>/{time, r, z, line_of_sight/{first_point, second_point}/{r, z},
                   spectral_line/<line>/{emissivity, t_i/{data, error}}}
@@ -1386,10 +1429,62 @@ def d_dss(m):
     return out
 
 
+PD_NOT_INSTALLED = "not installed"
+
+
+def pd_line_name(atom, wl):
+    """Photodiode filter -> spectral-line group name: ('C-III', 465.1) -> 'CIII_465p1nm'; D at 656.3 nm -> 'D_alpha'."""
+    atom = str(atom).strip()
+    if atom == "D" and abs(float(wl) - 656.3) < 0.5:
+        return "D_alpha"
+    a = re.sub(r"_+", "_", re.sub(r"[^A-Za-z0-9]+", "_", atom.replace("-", ""))).strip("_")
+    return f"{a}_{float(wl):g}nm".replace(".", "p")
+
+
+def d_pd(m):
+    """Photodiodes, PDdata (pd_get_data) -> spectrometer_visible/photodiode/system_<N>, laid out like the DSS:
+
+      system_<N>/{time, line_of_sight/{description}, spectral_line/<line>/{photon_count, species, wavelength}}
+
+    One system per installed photodiode (channels whose line of sight is 'Not Installed' are not saved).
+    `photon_count` is in photon/s (units of the source) and is a bin average of the 200 kHz signal (no aliasing),
+    on the fast grid. The line of sight is only a text label (no R, Z available). Arrays are (t,)."""
+    P = get(m, "PDdata")
+    t = np.asarray(get(P, "t"), float).ravel()
+    names = [n for n in P._fieldnames if re.fullmatch(r"pd\d+", n)]
+    los, wl, atom = (np.atleast_1d(getattr(P, f)) for f in ("los", "wl", "atom"))
+    unit = clean_unit(getattr(getattr(P, "units", None), "signal", ""), "photon/s")
+    keep = (t >= T_START - 2 * WINDOW) & (t <= T_END + 2 * WINDOW)    # work on the window only (700 000 samples)
+    if not keep.any():
+        raise Missing("no samples in the time window")
+    out, skipped = {}, []
+    for n in sorted(names, key=lambda n: int(n[2:])):
+        i = int(n[2:])
+        if i > len(los) or str(los[i - 1]).strip().lower() == PD_NOT_INSTALLED:
+            skipped.append(i)
+            continue
+        y = np.asarray(getattr(P, n), float).ravel()
+        a = resample(y[keep], t[keep], 0)
+        if not np.isfinite(a).any():
+            out[f"system_{i}"] = Missing_group("no data (all NaN)")
+            continue
+        out[f"system_{i}"] = {
+            "time": T_FRAMES,
+            "line_of_sight": {"description": str(los[i - 1]).strip()},
+            "spectral_line": {pd_line_name(atom[i - 1], wl[i - 1]): {
+                "photon_count": a, "photon_count_units": unit,
+                "species": str(atom[i - 1]).strip(), "wavelength": float(wl[i - 1]), "wavelength_units": "nm"}}}
+    if not any(isinstance(v, dict) for v in out.values()):
+        raise Missing("no installed photodiode has data")
+    if skipped:
+        out["channels_not_installed"] = ",".join(map(str, skipped))
+    return out
+
+
 DIAGNOSTICS = {"BOLO": d_bolo, "FIR": d_fir, "VALVE": d_valve, "TS": d_ts,
                "LP": d_lp, "IR": d_ir, "BAR": d_bar, "APG": d_apg,
                "MANTIS": d_mantis, "LIUQE": d_liuqe, "CXRS": d_cxrs,
-               "DSS": d_dss, "WALL": d_wall, "HEATING": d_heating}
+               "DSS": d_dss, "PD": d_pd, "WALL": d_wall, "HEATING": d_heating}
 
 
 # where each diagnostic stores the shot number it was loaded for
@@ -1425,7 +1520,8 @@ IDS_MAP = {
     "MANTIS": ("camera_visible", None),         # sub-group camera_<n>, lines in camera_<n>/spectral_line/<line>
     "LIUQE": ("equilibrium", None),
     "CXRS": ("charge_exchange", None),
-    "DSS": ("spectrometer_visible", None),      # divertor spectroscopy
+    "DSS": ("spectrometer_visible", "divertor_spectrometer"),
+    "PD": ("spectrometer_visible", "photodiode"),               # fast filtered photodiodes (D-alpha: ELM monitor)
     "WALL": ("wall", None),                     # from the user-supplied wall struct
     "HEATING": ("heating", None),               # not a single IDS (ec_launchers, nbi, summary)
 }

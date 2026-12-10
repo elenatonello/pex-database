@@ -43,6 +43,13 @@ OLD_PATHS = {"equilibrium/" + new: "equilibrium/" + old for new, old in (
     ("profiles_2d/r", "r"), ("profiles_2d/z", "z"), ("profiles_2d/psi", "psi"), ("profiles_2d/rho", "rho"))}
 
 
+def dss_root(f):
+    """Group holding the DSS system_<N> groups of an open file: spectrometer_visible/divertor_spectrometer, or
+    spectrometer_visible itself in files built before the photodiodes shared that IDS."""
+    return ("spectrometer_visible/divertor_spectrometer" if "spectrometer_visible/divertor_spectrometer" in f
+            else "spectrometer_visible")
+
+
 class Unavailable(KeyError):
     """Requested path is missing or belongs to an unavailable diagnostic."""
 

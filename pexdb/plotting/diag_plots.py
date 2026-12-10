@@ -25,7 +25,7 @@ import matplotlib.pyplot as plt
 from matplotlib.collections import LineCollection
 
 from pexdb.plotting import plot_types as pt
-from pexdb.shotdb import Unavailable
+from pexdb.shotdb import Unavailable, dss_root
 
 
 # ---------------------------------------------------------------------------
@@ -933,13 +933,14 @@ DSS_LINES = {   # name in the database -> (label, scale)
 
 
 def _dss_systems(s):
-    """Paths (spectrometer_visible/system_<N>/) of the DSS systems of the shot, in numeric order."""
+    """Paths (spectrometer_visible/divertor_spectrometer/system_<N>/) of the DSS systems of the shot, in numeric order."""
     if not s.diagnostics.get("spectrometer_visible", False):
         raise Unavailable(f"shot {s.shot}: DSS not available")
     with h5py.File(s.path, "r") as f:
-        systems = sorted((k for k in f["spectrometer_visible"] if k.startswith("system_")),
+        root = dss_root(f)
+        systems = sorted((k for k in f[root] if k.startswith("system_") and f[root][k].attrs.get("available", 1)),
                          key=lambda k: int(k[7:]))
-    return [f"spectrometer_visible/{k}/" for k in systems]
+    return [f"{root}/{k}/" for k in systems]
 
 
 def _dss_paths(s, line):
