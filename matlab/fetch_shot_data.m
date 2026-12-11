@@ -21,6 +21,9 @@ if nargin < 4 || isempty(dtMhd),  dtMhd  = 0; end
 if nargin < 5, outDir = ''; end
 
 CXRSdata    = CXRS_load_MDS(shot, 1, 'result', [], 0, 0);
+
+[PDdata] = pd_get_data(shot);
+
 LPdata = struct;
 lpFile = '';
 if ~isempty(outDir), lpFile = fullfile(outDir, sprintf('LP_%d.mat', shot)); end
@@ -44,20 +47,15 @@ DSSdata_fit = DSS_GetFitResultsMDS(shot);
 EdgeData = get_edge_data(shot, [], 'l', {'TS', 'MANTIS', 'DSS', 'APG', 'BAR', 'VALVE', 'IR', 'BOLO'}, ...
 	   'MANTIS_front_type',2, 'TS_YAG_averaging',true);
 FIRdata  = fir_getdata(shot);
-PDdata = struct;                       % photodiodes (pd1 = D-alpha, the ELM monitor); 200 kHz
-try
-    PDdata = pd_get_data(shot);
-catch err
-    warning('fetch_shot_data:PD', '[%d] no photodiode data: %s', shot, err.message);
-end
-heating  = get_edge_data(shot, [], '', {'HEATING'});
+
+heating  = gdat(shot,'powers');
 if dtMhd > 0
     M = fetch_mhd_energy(shot, window, dtMhd);
     if ~isempty(M)
-        heating.HEATING.t_dMHD = M.t_dMHD;
-        heating.HEATING.dEMHD  = M.dEMHD;
-        heating.HEATING.t_MHD  = M.t_dMHD;
-        heating.HEATING.EMHD   = M.EMHD;        
+        heating.t_dMHD = M.t_dMHD;
+        heating.dEMHD  = M.dEMHD;
+        heating.t_MHD  = M.t_dMHD;
+        heating.EMHD   = M.EMHD;        
     end
 end
 
