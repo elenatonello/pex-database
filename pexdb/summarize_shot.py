@@ -115,7 +115,7 @@ def header(f):
     print(f"  date     : {a.get('date', '?')}" + (f"   ({a['date_source']})" if "date_source" in a else ""))
     if "t_end" in a:
         print(f"  t_end    : {a['t_end']:.3f} s")
-    pw = {k: a[f"heating_mean_{k}"] for k in ("ohmic", "ecrh", "nbi") if f"heating_mean_{k}" in a}
+    pw = {k: a[f"heating_mean_{k}"] for k in ("ohmic", "ecrh", "nbi1", "nbi2", "dnbi") if f"heating_mean_{k}" in a}
     if pw:
         print("  <power>  : " + ", ".join(f"{k} {v / 1e3:.1f} kW" for k, v in pw.items())
               + f"  (mean over {t[0]:.1f}-{t[-1]:.1f} s)")

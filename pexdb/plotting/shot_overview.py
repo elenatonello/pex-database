@@ -53,7 +53,8 @@ def shot_page(shot, times=(0.8, 1.1, 1.4), figsize=(13, 9)):
     panels = [
         ([("equilibrium/global_quantities/ip", "Ip", 1e-3)], "Ip [kA]"),
         ([("heating/power_ohmic", "ohmic", 1e-3), ("heating/power_ecrh", "ECRH", 1e-3),
-          ("heating/power_nbi", "NBI", 1e-3)], "heating [kW]"),
+          ("heating/power_nbi1", "NBI1", 1e-3), ("heating/power_nbi2", "NBI2", 1e-3),
+          ("heating/power_dnbi", "DNBI", 1e-3)], "heating [kW]"),
         ([("interferometer/n_e_line_average/data", "mean line-av. density", 1e-19),
           ("thomson_scattering/n_e_average_inside_lcfs", "line-av. density (TS)", 1e-19),
           ("thomson_scattering/separatrix_data/n_e/data", "ne_u (TS)", 1e-19)], r"$n_e$ [$10^{19}$ m$^{-3}$]"),

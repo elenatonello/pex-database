@@ -521,10 +521,20 @@ def plot_geometry(shots, t=1.0, with_equilibrium=True, layers=None):
 # ---------------------------------------------------------------------------
 # Power balance
 # ---------------------------------------------------------------------------
+NBI_KEYS = ("power_nbi1", "power_nbi2", "power_dnbi", "power_nbi")   # power_nbi: files from before the split
+
+
+def nbi_total(s):
+    """NBI1 + NBI2 + DNBI [W], or None if the file has none of them."""
+    parts = [s["heating/" + k] for k in NBI_KEYS if s.has("heating/" + k)]
+    return np.nansum(parts, axis=0) if parts else None
+
+
 def heating_total(s):
     """Input power ohmic + ECRH + NBI [W] (MHD term excluded)."""
-    parts = [s["heating/" + k] for k in ("power_ohmic", "power_ecrh", "power_nbi")
-             if s.has("heating/" + k)]
+    parts = [s["heating/" + k] for k in ("power_ohmic", "power_ecrh") if s.has("heating/" + k)]
+    if nbi_total(s) is not None:
+        parts.append(nbi_total(s))
     if not parts:
         raise Unavailable(f"shot {s.shot}: no heating data")
     return np.nansum(parts, axis=0)
@@ -544,8 +554,9 @@ def power_summary(shots, color_by="auto", t_range=(0.6, 1.6)):
             pt._warn(s, "P_in", ex)
             continue
         ax.plot(s.t, pin, color=c, marker=s.marker, ms=4, ls="none")
-        if s.has("heating/power_nbi") and np.nanmax(s["heating/power_nbi"]) > 0:
-            ax.plot(s.t, s["heating/power_nbi"] * 1e-3, color=c, marker="x", ms=4, ls="none")
+        nbi = nbi_total(s)
+        if nbi is not None and np.nanmax(nbi) > 0:
+            ax.plot(s.t, nbi * 1e-3, color=c, marker="x", ms=4, ls="none")
             nbi_used = True
         try:
             prad = s["bolometer/power_radiated_inside_lcfs"] * 1e-3

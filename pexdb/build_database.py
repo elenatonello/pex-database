@@ -32,7 +32,7 @@ The time base is chosen automatically (--mode=auto, default): ELMy H-mode shots 
 data, see detect_elms) get the ELM-resolved base (0.6-1.0 s; heating, valve, pressure gauges and IR on a
 0.1 ms grid, everything else on a 5 ms grid, see configure()); all others the 40-frame base.
 --mode=elm / default force one; --elm is the same as --mode=elm. --regime forces the L/H label (and
-the base when --mode=auto). The NBI power is stored as a time trace (window average per frame) in
+the base when --mode=auto). The NBI1, NBI2 and DNBI powers are stored separately (heating/power_nbi1, power_nbi2, power_dnbi; empty traces are left out) as time traces (window average per frame) in
 all regimes.
 Output: <out_dir>/shot_<shot>.h5
 """
@@ -1074,7 +1074,7 @@ def _elm_signals(m):
     except Exception:
         pass
     try:                                                     # stored-energy loss, dW_MHD/dt (core)
-        h = m.heating.HEATING
+        h = m.heating
         if np.size(h.t_dMHD) == np.size(h.dEMHD):            # a mismatched pair means a wrong time vector
             sigs.append(("dEMHD", np.asarray(h.t_dMHD, float), np.asarray(h.dEMHD, float), -1.0, False))
     except Exception:
@@ -1088,12 +1088,12 @@ ELM_ENERGY_TSTAT = -5.0        # mean W_MHD drop across the ELMs must be this ma
 def elm_energy_drop(times, m):
     """Independent physical check that spikes at `times` are ELMs: the stored energy W_MHD drops
     across an ELM. Mean of (W after - W before) over the events, its t-statistic, the fraction of
-    events with a drop, and the mean drop relative to W. None if W_MHD (heating.HEATING.EMHD with
+    events with a drop, and the mean drop relative to W. None if W_MHD (heating.EMHD with
     a consistent t_MHD) is not available. Random times give t ~ 0 +- 1 (min about -4)."""
     try:
         # the whole-shot 1 ms W_MHD if it was replaced by the (shorter) LIUQE trace: more ELMs, so a
         # stronger test, independent of the fetch window
-        tw, w = getattr(m, "_mhd_native", None) or (m.heating.HEATING.t_MHD, m.heating.HEATING.EMHD)
+        tw, w = getattr(m, "_mhd_native", None) or (m.heating.t_MHD, m.heating.EMHD)
         tw, w = np.asarray(tw, float).ravel(), np.asarray(w, float).ravel()
         if tw.size != w.size or tw.size < 50 or len(times) < 5:
             return None
@@ -1194,14 +1194,20 @@ def detect_elms(m):
 
 
 def heating_means(m):
-    """Mean power [W] of the ohmic, ECRH and NBI raw traces over the analysis window."""
-    out = {}
-    h = getattr(getattr(m, "heating", None), "HEATING", None)
-    for src, t, p in (("ohmic", "t_OHM", "pOHM"), ("ecrh", "t_ECH", "pECH"), ("nbi", "t_NBI", "pNBI")):
-        try:
-            out[src] = mean_power(getattr(h, p), getattr(h, t))
-        except (Missing, AttributeError):
-            out[src] = 0.0
+    """Mean power [W] of the ohmic, ECRH and NBI1/NBI2/DNBI raw traces over the analysis window;
+    'nbi' = their sum (used for the regime and the description)."""
+    out = {k: 0.0 for k in ("ohmic", "ecrh") + HEATING_NBI}
+    try:
+        tr = heating_traces(getattr(m, "heating"))
+    except Exception:
+        tr = {}
+    for k in out:
+        if ("power", k) in tr:
+            try:
+                out[k] = mean_power(tr[("power", k)][1], tr[("power", k)][0])
+            except Missing:
+                pass
+    out["nbi"] = sum(out[k] for k in HEATING_NBI)
     return out
 
 
@@ -1312,12 +1318,49 @@ def shot_info(m):
     return info
 
 
-# TCV field names inside heating.HEATING -> output names. (time field, data field, output suffix)
-HEATING_SOURCES = [("t_OHM", "pOHM", "ohmic", "power"),
-                   ("t_ECH", "pECH", "ecrh", "power"),
-                   ("t_NBI", "pNBI", "nbi", "power"),
-                   ("t_MHD", "EMHD", "mhd", "energy"),       # MHD stored energy
-                   ("t_dMHD", "dEMHD", "mhd", "power")]      # its time derivative = power
+# Output (kind, name) of each heating trace; the struct is gdat(shot,'powers') (heating.ohm, .ec, .nbi1, .nbi2,
+# .dnbi, each with .t and .data; the MHD terms heating.t_MHD/EMHD and t_dMHD/dEMHD are added by fetch_shot_data)
+HEATING_NBI = ("nbi1", "nbi2", "dnbi")                      # kept separate in the database (power_nbi1, ...)
+HEATING_SOURCES = [("power", "ohmic"), ("power", "ecrh")] + [("power", n) for n in HEATING_NBI] \
+                  + [("energy", "mhd"), ("power", "mhd")]
+
+
+def heating_traces(h):
+    """{(kind, name): (t, data)} of the traces present in the heating struct h (empty ones are left out).
+    ECRH = total of the gyrotrons (last column of heating.ec.data). Old files (h.HEATING with t_OHM, pOHM, ...)
+    are still read."""
+    out = {}
+
+    def put(key, t, p):
+        t, p = np.asarray(t, float).ravel(), np.asarray(p, float)
+        if p.ndim == 2:                                      # (time, gyrotron #1..N, total): keep the total
+            p = p[:, -1] if p.shape[0] == t.size else p[-1, :]
+        p = p.ravel()
+        if t.size and p.size:
+            out[key] = (t, p)
+
+    def sub(name, field="data"):
+        o = getattr(h, name, None)
+        return (getattr(o, "t", []), getattr(o, field, [])) if o is not None else ([], [])
+
+    if hasattr(h, "HEATING"):                                # old layout
+        H = h.HEATING
+        for (kind, name), (tn, dn) in {("power", "ohmic"): ("t_OHM", "pOHM"), ("power", "ecrh"): ("t_ECH", "pECH"),
+                                       ("power", "nbi1"): ("t_NBI", "pNBI")}.items():
+            if hasattr(H, tn) and hasattr(H, dn):
+                put((kind, name), getattr(H, tn), getattr(H, dn))
+        h = H
+    else:
+        for key, name in (("ohmic", "ohm"), ("ecrh", "ec"), ("nbi1", "nbi1"), ("nbi2", "nbi2"), ("dnbi", "dnbi")):
+            put(("power", key), *sub(name))
+    for key, tn, dn in (("energy", "t_MHD", "EMHD"), ("power", "t_dMHD", "dEMHD")):
+        if hasattr(h, tn) and hasattr(h, dn):
+            if np.size(getattr(h, tn)) != np.size(getattr(h, dn)):
+                print(f"  WARNING: heating {tn} ({np.size(getattr(h, tn))} stamps) and {dn} "
+                      f"({np.size(getattr(h, dn))} values) differ in length: {key}_mhd not stored")
+                continue
+            put((key, "mhd"), getattr(h, tn), getattr(h, dn))
+    return out
 
 
 def mean_power(p, t, t0=None, t1=None):
@@ -1342,28 +1385,21 @@ def mean_power(p, t, t0=None, t1=None):
 
 
 def d_heating(m):
-    """heating/{time, power_{ohmic,ecrh,nbi,mhd}, energy_mhd}, all on the common frames.
+    """heating/{time, power_{ohmic,ecrh,nbi1,nbi2,dnbi,mhd}, energy_mhd, step_*}, all on the common frames.
 
-    Sources absent from the struct are simply left out."""
-    h = need_available(get(get(m, "heating"), "HEATING"), "heating")
+    Sources absent from the struct (or empty, e.g. NBI2 when it did not fire) are simply left out."""
+    h = need_available(get(m, "heating"), "heating")
     out = {}                                                  # units (W, J) ASSUMED: see UNITS
     # step_<quantity>: native step of each trace [s]; the stored 'power_mhd' / 'energy_mhd' are
     # interpolated to the database grid, so they are not resolved below their native step
-    regime = shot_info(m).get("regime", "")
-    for tname, dname, src, kind in HEATING_SOURCES:
-        if hasattr(h, tname) and hasattr(h, dname) and np.size(getattr(h, tname)) != np.size(getattr(h, dname)):
-            print(f"  WARNING: heating {tname} ({np.size(getattr(h, tname))} stamps) and {dname} "
-                  f"({np.size(getattr(h, dname))} values) differ in length: {kind}_{src} not stored")
-            continue
-        if hasattr(h, tname) and hasattr(h, dname) and np.size(getattr(h, dname)):
-            tt = np.asarray(getattr(h, tname), float)
-            if np.nanmin(tt) > T_START + 1e-6 or np.nanmax(tt) < T_END - 1e-6:
-                print(f"  WARNING: heating {tname} covers {np.nanmin(tt):.3f}-{np.nanmax(tt):.3f} s only, "
-                      f"the database window is {T_START}-{T_END} s: {kind}_{src} is NaN outside "
-                      f"(fetch it over the same window: build_pex_database 'Window')")
-            out["time"] = T_FRAMES                           # one time axis for all sources
-            out[f"step_{kind}_{src}"] = native_step(tt)   # [s] native sampling step of this trace
-            out[f"{kind}_{src}"] = resample(getattr(h, dname), getattr(h, tname), 0)   # time trace (window average), also NBI in L-mode
+    for (kind, src), (tt, pp) in heating_traces(h).items():
+        if np.nanmin(tt) > T_START + 1e-6 or np.nanmax(tt) < T_END - 1e-6:
+            print(f"  WARNING: heating {kind}_{src} covers {np.nanmin(tt):.3f}-{np.nanmax(tt):.3f} s only, "
+                  f"the database window is {T_START}-{T_END} s: NaN outside "
+                  f"(fetch it over the same window: build_pex_database 'Window')")
+        out["time"] = T_FRAMES                               # one time axis for all sources
+        out[f"step_{kind}_{src}"] = native_step(tt)          # [s] native sampling step of this trace
+        out[f"{kind}_{src}"] = resample(pp, tt, 0)           # time trace (window average)
     if "time" not in out:
         raise Missing("no heating sources")
     return out
@@ -1535,8 +1571,8 @@ def build(src, strict=False, mode="auto", t0=None, t1=None, dt_fast=1e-4, dt_slo
     m = type("M", (), {k: v for k, v in m.items() if not k.startswith("__")})()
     if mhd_file:                                           # dW_MHD/dt fetched separately (ELMy shots only)
         mm = sio.loadmat(mhd_file, squeeze_me=True)
-        if hasattr(getattr(m, "heating", None), "HEATING"):
-            H = m.heating.HEATING
+        if hasattr(m, "heating"):
+            H = getattr(m.heating, "HEATING", m.heating)
             H.t_dMHD, H.dEMHD = mm["t_dMHD"], mm["dEMHD"]
             if "EMHD" in mm:                               # LIUQE W_MHD on the same time stamps replaces
                 m._mhd_native = (np.asarray(H.t_MHD), np.asarray(H.EMHD))   # the 1 ms one (as fetch_shot_data.m
@@ -1623,7 +1659,7 @@ UNITS = {
     "area": "m^2", "surface": "m^2", "time": "s", "time_sample": "s",
     "distance_separatrix_midplane": "m", "rho": "-",
     "power": "W", "total_power": "W", "power_tot": "W", "power_core": "W", "power_div": "W", "power_xpt": "W",
-    "power_ohmic": "W", "power_ecrh": "W", "power_nbi": "W", "power_mhd": "W", "energy_mhd": "J",
+    "power_ohmic": "W", "power_ecrh": "W", "power_nbi": "W", "power_nbi1": "W", "power_nbi2": "W", "power_dnbi": "W", "power_mhd": "W", "energy_mhd": "J",
     "power_flux_perpendicular": "W/m^2", "power_flux_parallel": "W/m^2", "width": "m", "thickness": "m", "emissivity": "photons/m^3", "parallel_ion_velocity": "m/s", "emi": "W/m^3", "power_density": "W/m^3",
     **{n: "W" for n in ("power_radiated_inside_lcfs", "power_radiated_divertor", "power_radiated_xpoint",
                         "power_radiated_total")},

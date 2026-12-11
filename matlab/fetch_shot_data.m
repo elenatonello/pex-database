@@ -7,7 +7,7 @@ function S = fetch_shot_data(shot, baffle, window, dtMhd, outDir)
 %   S = fetch_shot_data(shot, baffle) forces the baffle ('NINO'/'SILO');
 %   by default it is looked up in config/baffles.csv.
 %   S = fetch_shot_data(shot, baffle, window, dtMhd) with dtMhd > 0 also computes the MHD
-%   stored-energy derivative heating.HEATING.dEMHD / t_dMHD from LIUQE on [t0 t1] = window
+%   stored-energy derivative heating.dEMHD / t_dMHD from LIUQE on [t0 t1] = window
 %   (default [0.6 1.0]) with step dtMhd [s] (see fetch_mhd_energy). Default dtMhd = 0: not
 %   computed (L-mode shots do not need it, and LIUQE at 0.2 ms is slow); build_pex_database
 %   fetches it separately, only for ELMy shots.
