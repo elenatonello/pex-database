@@ -24,6 +24,18 @@ CXRSdata    = CXRS_load_MDS(shot, 1, 'result', [], 0, 0);
 
 [PDdata] = pd_get_data(shot);
 
+heating  = gdat(shot,'powers');
+if dtMhd > 0
+    M = fetch_mhd_energy(shot, window, dtMhd);
+    if ~isempty(M)
+        heating.t_dMHD = M.t_dMHD;
+        heating.dEMHD  = M.dEMHD;
+        heating.t_MHD  = M.t_dMHD;
+        heating.EMHD   = M.EMHD;
+    end
+end
+
+
 LPdata = struct;
 lpFile = '';
 if ~isempty(outDir), lpFile = fullfile(outDir, sprintf('LP_%d.mat', shot)); end
@@ -46,18 +58,8 @@ DSSdata_fit = DSS_GetFitResultsMDS(shot);
 
 EdgeData = get_edge_data(shot, [], 'l', {'TS', 'MANTIS', 'DSS', 'APG', 'BAR', 'VALVE', 'IR', 'BOLO'}, ...
 	   'MANTIS_front_type',2, 'TS_YAG_averaging',true);
-FIRdata  = fir_getdata(shot);
 
-heating  = gdat(shot,'powers');
-if dtMhd > 0
-    M = fetch_mhd_energy(shot, window, dtMhd);
-    if ~isempty(M)
-        heating.t_dMHD = M.t_dMHD;
-        heating.dEMHD  = M.dEMHD;
-        heating.t_MHD  = M.t_dMHD;
-        heating.EMHD   = M.EMHD;        
-    end
-end
+FIRdata  = fir_getdata(shot);
 
 bolo_geom        = bolou_load_geometry(shot);
 [~, ~, apg_geom] = apg_ports(shot);
