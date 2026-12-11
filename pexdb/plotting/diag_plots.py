@@ -521,7 +521,7 @@ def plot_geometry(shots, t=1.0, with_equilibrium=True, layers=None):
 # ---------------------------------------------------------------------------
 # Power balance
 # ---------------------------------------------------------------------------
-NBI_KEYS = ("power_nbi1", "power_nbi2", "power_dnbi", "power_nbi")   # power_nbi: files from before the split
+NBI_KEYS = ("power_nbi1", "power_nbi2", "power_dnbi")
 
 
 def nbi_total(s):

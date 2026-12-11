@@ -1327,8 +1327,7 @@ HEATING_SOURCES = [("power", "ohmic"), ("power", "ecrh")] + [("power", n) for n 
 
 def heating_traces(h):
     """{(kind, name): (t, data)} of the traces present in the heating struct h (empty ones are left out).
-    ECRH = total of the gyrotrons (last column of heating.ec.data). Old files (h.HEATING with t_OHM, pOHM, ...)
-    are still read."""
+    ECRH = total of the gyrotrons (last column of heating.ec.data)."""
     out = {}
 
     def put(key, t, p):
@@ -1343,16 +1342,8 @@ def heating_traces(h):
         o = getattr(h, name, None)
         return (getattr(o, "t", []), getattr(o, field, [])) if o is not None else ([], [])
 
-    if hasattr(h, "HEATING"):                                # old layout
-        H = h.HEATING
-        for (kind, name), (tn, dn) in {("power", "ohmic"): ("t_OHM", "pOHM"), ("power", "ecrh"): ("t_ECH", "pECH"),
-                                       ("power", "nbi1"): ("t_NBI", "pNBI")}.items():
-            if hasattr(H, tn) and hasattr(H, dn):
-                put((kind, name), getattr(H, tn), getattr(H, dn))
-        h = H
-    else:
-        for key, name in (("ohmic", "ohm"), ("ecrh", "ec"), ("nbi1", "nbi1"), ("nbi2", "nbi2"), ("dnbi", "dnbi")):
-            put(("power", key), *sub(name))
+    for key, name in (("ohmic", "ohm"), ("ecrh", "ec"), ("nbi1", "nbi1"), ("nbi2", "nbi2"), ("dnbi", "dnbi")):
+        put(("power", key), *sub(name))
     for key, tn, dn in (("energy", "t_MHD", "EMHD"), ("power", "t_dMHD", "dEMHD")):
         if hasattr(h, tn) and hasattr(h, dn):
             if np.size(getattr(h, tn)) != np.size(getattr(h, dn)):
@@ -1572,11 +1563,12 @@ def build(src, strict=False, mode="auto", t0=None, t1=None, dt_fast=1e-4, dt_slo
     if mhd_file:                                           # dW_MHD/dt fetched separately (ELMy shots only)
         mm = sio.loadmat(mhd_file, squeeze_me=True)
         if hasattr(m, "heating"):
-            H = getattr(m.heating, "HEATING", m.heating)
+            H = m.heating
             H.t_dMHD, H.dEMHD = mm["t_dMHD"], mm["dEMHD"]
-            if "EMHD" in mm:                               # LIUQE W_MHD on the same time stamps replaces
-                m._mhd_native = (np.asarray(H.t_MHD), np.asarray(H.EMHD))   # the 1 ms one (as fetch_shot_data.m
-                H.t_MHD, H.EMHD = mm["t_dMHD"], mm["EMHD"]                  # does); keep it for the ELM check
+            if "EMHD" in mm:                               # LIUQE W_MHD on the same time stamps (as fetch_shot_data.m
+                if hasattr(H, "t_MHD") and hasattr(H, "EMHD"):   # does); the powers struct has no native W_MHD,
+                    m._mhd_native = (np.asarray(H.t_MHD), np.asarray(H.EMHD))   # an old file's 1 ms one is kept for the ELM check
+                H.t_MHD, H.EMHD = mm["t_dMHD"], mm["EMHD"]
         else:
             print("  WARNING: --mhd given but the source has no heating struct")
     det = detect_elms(m)
@@ -1659,7 +1651,7 @@ UNITS = {
     "area": "m^2", "surface": "m^2", "time": "s", "time_sample": "s",
     "distance_separatrix_midplane": "m", "rho": "-",
     "power": "W", "total_power": "W", "power_tot": "W", "power_core": "W", "power_div": "W", "power_xpt": "W",
-    "power_ohmic": "W", "power_ecrh": "W", "power_nbi": "W", "power_nbi1": "W", "power_nbi2": "W", "power_dnbi": "W", "power_mhd": "W", "energy_mhd": "J",
+    "power_ohmic": "W", "power_ecrh": "W", "power_nbi1": "W", "power_nbi2": "W", "power_dnbi": "W", "power_mhd": "W", "energy_mhd": "J",
     "power_flux_perpendicular": "W/m^2", "power_flux_parallel": "W/m^2", "width": "m", "thickness": "m", "emissivity": "photons/m^3", "parallel_ion_velocity": "m/s", "emi": "W/m^3", "power_density": "W/m^3",
     **{n: "W" for n in ("power_radiated_inside_lcfs", "power_radiated_divertor", "power_radiated_xpoint",
                         "power_radiated_total")},

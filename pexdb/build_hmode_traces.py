@@ -7,7 +7,7 @@ source.mat holds EdgeData (TS, LIUQE), heating and shot. The processing is that 
 ELM mode (heating on the 0.1 ms grid, TS held on the 5 ms grid), so shotdb reads the file as usual:
 
     thomson_scattering/{time, n_e_average_inside_lcfs, time_sample, measured}
-    heating/{time, power_ohmic, power_ecrh, power_nbi, ...}
+    heating/{time, power_ohmic, power_ecrh, power_nbi1, power_nbi2, power_dnbi, ...}
     equilibrium/{time, global_quantities/ip, vacuum_toroidal_field/b0}
 """
 import os

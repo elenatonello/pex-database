@@ -3,7 +3,7 @@ function build_hmode_traces(shots, outDir, window, yagAveraging)
 %   build_hmode_traces(90834, '/path/to/hmode_traces')
 %   build_hmode_traces(77040, outDir, [0.6 1.6], true)
 %
-%   Writes <outDir>/shot_<N>.h5 with n_e,av (TS), ohmic / ECRH / NBI power, Ip and B0 on the
+%   Writes <outDir>/shot_<N>.h5 with n_e,av (TS), ohmic / ECRH / NBI1 / NBI2 / DNBI power (gdat 'powers'), Ip and B0 on the
 %   ELM-mode time grids (see pexdb/build_hmode_traces.py). outDir must NOT be the database folder:
 %   the files have the same names as the database ones.
 %   window        time window [s]                       (default [0.6 1.6])
@@ -19,7 +19,7 @@ if ~isfolder(outDir), mkdir(outDir); end
 for shot = shots(:)'
     fprintf('[%d] fetching TS, equilibrium, heating...\n', shot);
     E = get_edge_data(shot, [], 'l', {'TS'}, 'TS_YAG_averaging', yagAveraging);
-    H = get_edge_data(shot, [], '', {'HEATING'});
+    H = gdat(shot, 'powers');
     assert(isfield(E, 'LIUQE'), 'get_edge_data returned no LIUQE field (needed for Ip and B0)');
     S = struct('EdgeData', E, 'heating', H, 'shot', shot);
 
