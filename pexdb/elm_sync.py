@@ -11,9 +11,8 @@ ELM-synchronised average: every sample is given the time tau from the onset of t
   tau < 0   sample up to -TAU_BEFORE before an onset; used only if the previous ELM was >= RECOVERY earlier
   tau >= 0  sample after the last onset; used only if the next onset is more than PRE away
 (so a sample is never counted for an ELM it is contaminated by the neighbour of), and averaged in the bins of
-`edges` over the ELMs with onset in the chosen interval, for all of them ("all"); optionally also for the small /
-large half by amplitude ("small", "large", `classes=CLASSES`). Mean, standard deviation (over samples), number of samples and of ELMs per bin; mean and std are NaN in bins
-reached by fewer than MIN_ELM ELMs.
+`edges` over the ELMs with onset in the chosen interval. Mean, standard deviation (over samples), number of samples and
+of ELMs per bin; mean and std are NaN in bins reached by fewer than MIN_ELM ELMs.
 """
 import warnings
 import numpy as np
@@ -26,7 +25,6 @@ ONSET_FRAC = 0.1          # onset: this fraction of the way from the baseline to
 LOOKBACK = 3e-3           # [s] the baseline is searched this far (at most) before the peak
 SMOOTH = 0.1e-3           # [s] running mean applied to the reference signal for the onset
 MIN_ELM = 5               # bins reached by fewer ELMs than this are set to NaN (n and n_elm are still stored)
-CLASSES = ("all", "small", "large")        # all the classes that sync_average knows; the default is ("all",)
 
 
 def refine_onsets(t, y, peaks):
@@ -103,19 +101,6 @@ def affected(ts, window, onsets, pre=PRE, post=POST):
     return out
 
 
-def size_classes(amplitude, in_interval):
-    """(class per ELM: 0 small / 1 large by the median amplitude of the ELMs in the interval, 255 outside or
-    without amplitude; threshold)."""
-    amplitude = np.asarray(amplitude, float)
-    use = np.asarray(in_interval, bool) & np.isfinite(amplitude)
-    cls = np.full(amplitude.size, 255, np.uint8)
-    if not use.any():
-        return cls, np.nan
-    thr = float(np.median(amplitude[use]))
-    cls[use] = (amplitude[use] > thr).astype(np.uint8)
-    return cls, thr
-
-
 def assign(t, onsets, lo=-TAU_BEFORE):
     """For sample times t: (index of the ELM each belongs to, time from its onset tau, valid). See the module doc."""
     t, onsets = np.asarray(t, float), np.asarray(onsets, float)
@@ -143,10 +128,10 @@ def _stats(Y, sel):
         return np.nanmean(a, axis=-1), np.nanstd(a, axis=-1), n
 
 
-def sync_average(t, arrays, onsets, cls, in_interval, edges, classes=("all",)):
-    """ELM-synchronised averages. `arrays`: {name: array whose LAST axis is time t}; `onsets`, `cls`,
-    `in_interval`: per ELM. Returns {"time_since_elm": centres, "time_since_elm_edges": edges,
-    "<class>": {"n_elm": per bin, name: {"mean", "std", "n"}}}, or None if nothing can be averaged."""
+def sync_average(t, arrays, onsets, in_interval, edges):
+    """ELM-synchronised averages. `arrays`: {name: array whose LAST axis is time t}; `onsets`, `in_interval`: per ELM.
+    Returns {"time_since_elm": centres, "time_since_elm_edges": edges, "all": {"n_elm": per bin,
+    name: {"mean", "std", "n"}}}, or None if nothing can be averaged."""
     t = np.asarray(t, float).ravel()
     edges = np.asarray(edges, float)
     k, tau, valid = assign(t, onsets, lo=min(edges[0], -1e-12))
@@ -155,27 +140,23 @@ def sync_average(t, arrays, onsets, cls, in_interval, edges, classes=("all",)):
     if not base.any():
         return None
     out = {"time_since_elm": 0.5 * (edges[:-1] + edges[1:]), "time_since_elm_edges": edges}
-    kc = np.clip(k, 0, max(cls.size - 1, 0))
-    for name_c, sel_c in (("all", np.ones_like(base)), ("small", cls[kc] == 0), ("large", cls[kc] == 1)):
-        if name_c not in classes:
+    g = {}
+    nb = edges.size - 1
+    n_elm = np.zeros(nb, np.uint16)
+    stats = {nm: [np.full(Y.shape[:-1] + (nb,), np.nan) for _ in range(2)]
+             + [np.zeros(Y.shape[:-1] + (nb,), np.uint32)] for nm, Y in arrays.items()}
+    for b in range(nb):
+        sel = base & (tau >= edges[b]) & (tau < edges[b + 1])
+        if not sel.any():
             continue
-        g = {}
-        nb = edges.size - 1
-        n_elm = np.zeros(nb, np.uint16)
-        stats = {nm: [np.full(Y.shape[:-1] + (nb,), np.nan) for _ in range(2)]
-                 + [np.zeros(Y.shape[:-1] + (nb,), np.uint32)] for nm, Y in arrays.items()}
-        for b in range(nb):
-            sel = base & sel_c & (tau >= edges[b]) & (tau < edges[b + 1])
-            if not sel.any():
-                continue
-            n_elm[b] = np.unique(k[sel]).size
-            for nm, Y in arrays.items():
-                m, s, n = _stats(np.asarray(Y, float), sel)
-                stats[nm][0][..., b], stats[nm][1][..., b], stats[nm][2][..., b] = m, s, n
-        g["n_elm"] = n_elm
-        thin = n_elm < MIN_ELM
-        for nm, (m, s, n) in stats.items():
-            m[..., thin], s[..., thin] = np.nan, np.nan
-            g[nm] = {"mean": m, "std": s, "n": n}
-        out[name_c] = g
+        n_elm[b] = np.unique(k[sel]).size
+        for nm, Y in arrays.items():
+            m, sd, n = _stats(np.asarray(Y, float), sel)
+            stats[nm][0][..., b], stats[nm][1][..., b], stats[nm][2][..., b] = m, sd, n
+    g["n_elm"] = n_elm
+    thin = n_elm < MIN_ELM
+    for nm, (m, sd, n) in stats.items():
+        m[..., thin], sd[..., thin] = np.nan, np.nan
+        g[nm] = {"mean": m, "std": sd, "n": n}
+    out["all"] = g
     return out

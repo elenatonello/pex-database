@@ -362,7 +362,6 @@ def need_available(obj, label):
 ELM = None
 ELM_INTERVAL = None            # (t0, t1) [s] stationary interval of the ELM averages (--elm-interval=t0,t1);
                                # default: from ELM_SETTLE after the first ELM onset to the end of the window
-ELM_SIZE_CLASSES = False       # also write the `small` / `large` halves (by amplitude) in `elm_average`: --elm-size-classes
 ELM_SETTLE = 0.05              # [s]
 ELM_FAST_RANGE = (-2e-3, 12e-3)                    # [s] from the ELM onset, bins of the fast signals
 ELM_FAST_STEP = 0.2e-3                             # [s] bin width (0.5 ms for the 1 ms probe samples)
@@ -379,7 +378,7 @@ INTER_ELM_MIN_SAMPLES = 3                          # NaN where fewer ELM-free sa
 
 def setup_elm(det):
     """Fill ELM from the detection result (ELM mode and ELMy shots only): peaks, onsets (refined on the reference
-    trace), amplitudes, size class (small / large by the median amplitude) and the stationary interval."""
+    trace), amplitudes and the stationary interval."""
     global ELM
     ELM = None
     if MODE != "elm" or not det["elmy"] or not len(det["times"]):
@@ -395,12 +394,11 @@ def setup_elm(det):
     onsets[bad] = peaks[bad]                                  # no onset found: the peak (amplitude stays NaN)
     iv = ELM_INTERVAL or (max(T_START, float(onsets.min()) + ELM_SETTLE), T_END)
     in_iv = (onsets >= iv[0]) & (onsets <= iv[1])
-    cls, thr = elm_sync.size_classes(amp, in_iv)
-    ELM = {"peaks": peaks, "onsets": onsets, "amplitude": amp, "cls": cls, "in_interval": in_iv,
-           "interval": (float(iv[0]), float(iv[1])), "threshold": thr, "n_refined": int((~bad).sum()),
+    ELM = {"peaks": peaks, "onsets": onsets, "amplitude": amp, "in_interval": in_iv,
+           "interval": (float(iv[0]), float(iv[1])), "n_refined": int((~bad).sum()),
            "reference": det.get("best") or ""}
     print(f"  ELM list: {peaks.size} ELMs ({int((~bad).sum())} onsets refined on {ELM['reference']}); stationary "
-          f"interval {iv[0]:.3f}-{iv[1]:.3f} s: {int(in_iv.sum())} ELMs, size threshold {thr:.3g}")
+          f"interval {iv[0]:.3f}-{iv[1]:.3f} s: {int(in_iv.sum())} ELMs")
     if in_iv.sum() < 2 * elm_sync.MIN_ELM:
         print(f"  WARNING: only {int(in_iv.sum())} ELMs in the interval for the ELM averages")
 
@@ -428,19 +426,15 @@ def elm_block(t, arrays, units=None, step=None, edges=None):
     if keep.sum() < 10:
         return None
     r = elm_sync.sync_average(t[keep], {k: v[..., keep] for k, v in arrays.items()},
-                              ELM["onsets"], ELM["cls"], ELM["in_interval"], edges,
-                              classes=elm_sync.CLASSES if ELM_SIZE_CLASSES else ("all",))
+                              ELM["onsets"], ELM["in_interval"], edges)
     if r is None:
         return None
-    for c in (c for c in elm_sync.CLASSES if c in r):
-        for nm, u in (units or {}).items():
-            if nm in r[c] and u:
-                r[c][nm]["units"] = u
+    for nm, u in (units or {}).items():
+        if nm in r["all"] and u:
+            r["all"][nm]["units"] = u
     r["interval"] = np.array(ELM["interval"])
-    r["description"] = ("averages over the ELMs with onset in `interval`, in bins of time since the ELM onset; "
-                        + ("all / small / large = all ELMs / the half with the smaller / larger amplitude; "
-                           if ELM_SIZE_CLASSES else "`all` = all ELMs of the interval (size classes were not requested); ")
-                        + "n = samples, n_elm = ELMs per bin; mean and std are NaN in bins reached by fewer than "
+    r["description"] = ("averages over all the ELMs with onset in `interval`, in bins of time since the ELM onset; "
+                        "n = samples, n_elm = ELMs per bin; mean and std are NaN in bins reached by fewer than "
                         f"{elm_sync.MIN_ELM} ELMs; samples contaminated by a neighbouring ELM are left out")
     return r
 
@@ -1963,22 +1957,50 @@ IDS_MAP = {
 }
 
 
-def elm_group():
-    """Top-level `elm` group: the ELM list (peak and onset times, amplitude, size class), the stationary interval of the
+ELM_W_PRE = 1.0e-3             # [s] W_MHD before the onset (mean over this interval) ...
+ELM_W_POST = 3.0e-3            # [s] ... minus its minimum within this time after the onset = the ELM energy loss
+
+
+def elm_delta_w(db):
+    """Energy lost by each ELM [J], array over the ELMs of `ELM` (NaN where it cannot be determined): the mean of
+    W_MHD (heating/energy_mhd on the fast grid) in the ELM_W_PRE before the onset minus its minimum in the
+    ELM_W_POST after it. Empty if there is no W_MHD."""
+    h = db.get("heating")
+    if not (isinstance(h, dict) and not isinstance(h, Missing_group) and "energy_mhd" in h and "time" in h):
+        return None
+    t, w = np.asarray(h["time"], float), np.asarray(h["energy_mhd"], float)
+    dw = np.full(ELM["onsets"].size, np.nan)
+    for i, o in enumerate(ELM["onsets"]):
+        if not np.isfinite(o):
+            continue
+        pre = w[(t >= o - ELM_W_PRE) & (t < o)]
+        post = w[(t >= o) & (t < o + ELM_W_POST)]
+        if pre.size >= 3 and post.size >= 10 and np.isfinite(pre).all() and np.isfinite(post).all():
+            dw[i] = pre.mean() - post.min()
+    return dw if np.isfinite(dw).any() else None
+
+
+def elm_group(db=None):
+    """Top-level `elm` group: the ELM list (peak and onset times, amplitude, energy), the stationary interval of the
     ELM averages, and the time since the last / to the next ELM onset on the slow and fast frames."""
     e = ELM
     grids = {"slow": GRIDS["slow"][0], "fast": GRIDS["fast"][0]}
     out = {"time_peak": e["peaks"], "time_onset": e["onsets"], "amplitude": e["amplitude"],
-           "in_interval": e["in_interval"].astype(np.uint8), "size_class": e["cls"],
-           "size_class_description": "0 = small, 1 = large (amplitude below / above the median of the ELMs in the "
-                                     "interval), 255 = outside the interval or no amplitude",
-           "interval": np.array(e["interval"]), "size_threshold": e["threshold"],
+           "in_interval": e["in_interval"].astype(np.uint8),
+           "interval": np.array(e["interval"]),
            "reference_signal": e["reference"], "onsets_refined": e["n_refined"],
            "onset_definition": (f"{elm_sync.ONSET_FRAC:g} of the way from the lowest point of the {elm_sync.SMOOTH * 1e3:g} ms-"
                                 f"smoothed reference signal in the {elm_sync.LOOKBACK * 1e3:g} ms before the peak to the peak"),
            "pre": elm_sync.PRE, "post": elm_sync.POST, "recovery": elm_sync.RECOVERY,
            "affected_description": "elm_affected flags: an ELM overlaps the sample between `pre` before the onset and "
                                    "`post` after it"}
+    dw = elm_delta_w(db) if db is not None else None
+    if dw is not None:
+        out["delta_w_mhd"] = dw
+        out["delta_w_mhd_units"] = "J"
+        out["delta_w_mhd_description"] = (
+            f"energy lost by each ELM (same order as time_onset): the mean of W_MHD in the {ELM_W_PRE * 1e3:g} ms before "
+            f"the onset minus its minimum in the {ELM_W_POST * 1e3:g} ms after it; NaN where W_MHD is missing")
     for tier in ("slow", "fast"):
         out[tier] = {"time_since_elm": elm_sync.time_since_last(grids[tier], e["onsets"]),
                      "time_to_elm": elm_sync.time_to_next(grids[tier], e["onsets"]),
@@ -2075,7 +2097,7 @@ def build(src, strict=False, mode="auto", t0=None, t1=None, dt_fast=2e-4, dt_slo
             add_elm_flags(g, ids)
             if ids in HELD_IDS:
                 add_held_averages(g, ids)
-        db["elm"] = elm_group()
+        db["elm"] = elm_group(db)
     info = shot_info(m)
     info["_elm_times"] = detect_elms(m)["times"]
     return shot, db, info
@@ -2221,8 +2243,6 @@ def main(argv):
             mode = a.split("=", 1)[1]
         elif a.startswith("--mhd="):                        # .mat with t_dMHD, dEMHD (separate fetch)
             mhd = a.split("=", 1)[1]
-        elif a == "--elm-size-classes":                     # also average the small / large half of the ELMs
-            globals()["ELM_SIZE_CLASSES"] = True
         elif a.startswith("--elm-interval="):               # stationary interval of the ELM averages: t0,t1 [s]
             lo_, hi_ = a.split("=", 1)[1].split(",")
             globals()["ELM_INTERVAL"] = (float(lo_), float(hi_))
