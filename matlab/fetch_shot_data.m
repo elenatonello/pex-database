@@ -8,7 +8,7 @@ function S = fetch_shot_data(shot, baffle, window, dtMhd, outDir)
 %   by default it is looked up in config/baffles.csv.
 %   S = fetch_shot_data(shot, baffle, window, dtMhd) with dtMhd > 0 also computes the MHD
 %   stored-energy derivative heating.dEMHD / t_dMHD from LIUQE on [t0 t1] = window
-%   (default [0.6 1.0]) with step dtMhd [s] (see fetch_mhd_energy). Default dtMhd = 0: not
+%   (default [0.6 1.2]) with step dtMhd [s] (see fetch_mhd_energy). Default dtMhd = 0: not
 %   computed (L-mode shots do not need it, and LIUQE at 0.2 ms is slow); build_pex_database
 %   fetches it separately, only for ELMy shots.
 %   S = fetch_shot_data(shot, baffle, window, dtMhd, outDir): if <outDir>/LP_<shot>.mat exists (the folder where
@@ -16,7 +16,7 @@ function S = fetch_shot_data(shot, baffle, window, dtMhd, outDir)
 %   being fetched with LP_MDSdld.
 
 if nargin < 2 || isempty(baffle), baffle = baffle_for_shot(shot); end
-if nargin < 3 || isempty(window), window = [0.6 1.0]; end
+if nargin < 3 || isempty(window), window = [0.6 1.2]; end
 if nargin < 4 || isempty(dtMhd),  dtMhd  = 0; end
 if nargin < 5, outDir = ''; end
 

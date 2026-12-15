@@ -5,10 +5,12 @@
     shots[0]["thomson_scattering/t_e/data"]             # (40, 117) array, NaN = no data
     shots[0].has("charge_exchange/t_i/data")       # False if absent/unavailable
 
-ELM-mode files (chosen automatically for ELMy H-modes) have two time grids: heating, valve and
-pressure gauges and IR on `t` (0.1 ms); every other diagnostic on `t_slow` (5 ms). TS, CXRS, MANTIS and
-DSS hold each real sample on the nearest frames (see the group's `time_sample` / `measured`); the rest
-(bolometer, FIR, LIUQE) are means over each 5 ms bin. By default (grid="common") a Shot presents
+ELM-mode files (chosen automatically for ELMy H-modes) have two time grids: the fast 0D signals (heating, valve,
+APG pressure gauges, photodiodes, IR power in `<camera>/fast/`) on `t` (0.2 ms, `dt_fast`); every profile and every
+other diagnostic on `t_slow` (5 ms). The probe target currents (`langmuir_probes/<target>_target/fast/`) are on their own
+native 1 ms time. TS, CXRS, MANTIS and DSS hold each real sample on the nearest frames (see the group's `time_sample` /
+`measured`); the rest (bolometer, FIR, LIUQE, IR, probe `binned_5ms`) are means over each 5 ms bin. ELM files also
+hold the ELM list (`elm/`), `elm_affected` flags and `elm_average/` groups, see the README. By default (grid="common") a Shot presents
 slow data on the fast grid too, so any mix of diagnostics can be plotted against `t`:
 
     shots = shotdb.load("shots/", grid="native")   # data on their own grids instead

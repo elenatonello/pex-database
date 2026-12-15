@@ -14,7 +14,8 @@ The method used is stored in the `time_resampling` attribute of each group.
 Top-level groups are named after the IMAS IDS they correspond to (see IDS_MAP);
 the original TCV name is kept in each group's `tcv_name` attribute.
 
-Langmuir probes are NOT resampled: all native samples in [T_START, T_END] are\nkept on their own time vector (see crop()).
+Langmuir probes are NOT resampled: all native samples in [T_START, T_END] are
+kept on their own time vector (see crop()).
 
 Missing diagnostics: every diagnostic is a top-level HDF5 group carrying an
 attribute `available` (1/0). If the source is absent, flagged unavailable,
@@ -26,11 +27,13 @@ is an attribute-free scalar dataset. Time is the first axis, except where
 noted in the `layout` attribute of a group or in the docs below.
 
 Usage: python3 -m pexdb.build_database STRUCTexp.mat [out_dir] [--strict] [--mode=auto|default|elm]
-         [--regime=L|H] [--t0=0.6] [--t1=1.0] [--dt-fast=1e-4] [--dt-slow=5e-3] [--mhd=mhd.mat]  (mat file with t_dMHD, dEMHD and optionally EMHD)
+         [--regime=L|H] [--t0=0.6] [--t1=1.2] [--dt-fast=2e-4] [--dt-slow=5e-3] [--elm-interval=t0,t1] [--mhd=mhd.mat]  (mat file with t_dMHD, dEMHD and optionally EMHD)
        python3 -m pexdb.build_database STRUCTexp.mat --detect      # prints ELMY=0|1 only
 The time base is chosen automatically (--mode=auto, default): ELMy H-mode shots (detected from the
-data, see detect_elms) get the ELM-resolved base (0.6-1.0 s; heating, valve, pressure gauges and IR on a
-0.1 ms grid, everything else on a 5 ms grid, see configure()); all others the 40-frame base.
+data, see detect_elms) get the ELM-resolved base (0.6-1.2 s; fast 0D signals - heating, valve, APG pressure
+gauges, photodiodes, IR power - on a 0.2 ms grid, profiles and everything else on a 5 ms grid, see configure()),
+with an `elm` group (ELM list), `elm_affected` flags and `elm_average` groups (ELM-synchronised averages, see
+elm_sync.py); all others the 40-frame base.
 --mode=elm / default force one; --elm is the same as --mode=elm. --regime forces the L/H label (and
 the base when --mode=auto). The NBI1, NBI2 and DNBI powers are stored separately (heating/power_nbi1, power_nbi2, power_dnbi; empty traces are left out) as time traces (window average per frame) in
 all regimes.
@@ -44,6 +47,11 @@ import numpy as np
 import h5py
 import scipy.io as sio
 
+try:                                   # python -m pexdb.build_database
+    from . import elm_sync
+except ImportError:                    # python3 pexdb/build_database.py (as build_pex_database.m calls it)
+    import elm_sync
+
 # Time base. The functions below read these module globals at call time.
 #   default mode: one grid for every diagnostic (L-mode: 40 frames, 0.6-1.6 s, 10 ms window)
 #   ELM mode    : two nested grids on a shorter window (see configure()): a fast grid for the
@@ -56,25 +64,29 @@ WINDOW = 0.010                            # total averaging window width [s], ce
 MODE = "default"                          # "default" or "elm"
 CURRENT_TIER = "fast"                     # grid in use: "fast" or "slow"
 GRIDS = {}                                # tier -> (frames, window); filled by configure()
-# ELM mode: only these are on the fast grid (HEATING, VALVE, BAR, APG, IR, plus the probe Jsat); all the
-# others are on the slow grid. Of those, the ones sampled slower than the slow frames hold their
-# samples (nearest-sample hold, time_sample / measured); the faster ones are averaged in each bin.
-SLOW_DIAGNOSTICS = ("BOLO", "FIR", "LIUQE", "TS", "CXRS", "MANTIS", "DSS")
+# ELM mode has three layers (see the README):
+#  1. every profile / 2D quantity on the slow grid (5 ms), with flags telling which samples an ELM affected;
+#  2. fast 0D / integrated signals (HEATING, VALVE, APG, PD, the IR total power, the LP target currents) on the
+#     fast grid (0.2 ms; the LP target currents on their own native 1 ms samples, see d_lp);
+#  3. ELM-synchronised averages (`elm_average` groups) of both, made from the native data of a stationary interval.
+# The slow-grid diagnostics hold their samples when they are sampled slower than the slow frames (nearest-sample
+# hold, time_sample / measured) and are averaged in each bin otherwise. WALL is static geometry (no time axis).
+SLOW_DIAGNOSTICS = ("BAR", "BOLO", "FIR", "LIUQE", "TS", "CXRS", "MANTIS", "DSS", "IR")
 HOLD_DIAGNOSTICS = ("TS", "CXRS", "IR", "MANTIS", "DSS")
 CURRENT_HOLD = False                      # True while converting a HOLD_DIAGNOSTICS entry
 
 
-def configure(mode="default", t_start=None, t_end=None, dt_fast=1e-4, dt_slow=5e-3):
+def configure(mode="default", t_start=None, t_end=None, dt_fast=2e-4, dt_slow=5e-3):
     """Set the time grids. mode='default': one grid (the module defaults, or t_start/t_end with
     40 frames). mode='elm': fast grid with step dt_fast and slow grid with step dt_slow between
-    t_start and t_end (defaults 0.6-1.0 s, 0.1 ms -> 4001 frames and 5 ms -> 81 frames); window =
+    t_start and t_end (defaults 0.6-1.2 s, 0.2 ms -> 3001 frames and 5 ms -> 121 frames); window =
     frame step (contiguous bins). dt_slow should be a multiple of dt_fast so the slow frames are a
     subset of the fast ones."""
     global MODE, T_START, T_END, GRIDS
     MODE = mode
     if mode == "elm":
         T_START = 0.6 if t_start is None else t_start
-        T_END = 1.0 if t_end is None else t_end
+        T_END = 1.2 if t_end is None else t_end
         GRIDS = {}
         for tier, dt in (("fast", dt_fast), ("slow", dt_slow)):
             n = int(round((T_END - T_START) / dt)) + 1
@@ -91,6 +103,19 @@ def configure(mode="default", t_start=None, t_end=None, dt_fast=1e-4, dt_slow=5e
 def set_hold(flag):
     global CURRENT_HOLD
     CURRENT_HOLD = bool(flag)
+
+
+class on_grid:
+    """`with on_grid("slow"): ...` makes `tier` the active grid inside the block and restores the previous one."""
+    def __init__(self, tier):
+        self.tier = tier
+
+    def __enter__(self):
+        self.prev = CURRENT_TIER
+        set_grid(self.tier)
+
+    def __exit__(self, *exc):
+        set_grid(self.prev)
 
 
 def set_grid(tier):
@@ -330,6 +355,182 @@ def need_available(obj, label):
 
 
 # --------------------------------------------------------------------------
+# ELM layers. `ELM` holds the ELM list of the shot (set by setup_elm() for ELMy shots in ELM mode, else None);
+# the diagnostics use it for their `elm_average` groups and inter-ELM means, build() for the ELM flags.
+# Timing / averaging rules: elm_sync.py.
+# --------------------------------------------------------------------------
+ELM = None
+ELM_INTERVAL = None            # (t0, t1) [s] stationary interval of the ELM averages (--elm-interval=t0,t1);
+                               # default: from ELM_SETTLE after the first ELM onset to the end of the window
+ELM_SETTLE = 0.05              # [s]
+ELM_FAST_RANGE = (-2e-3, 12e-3)                    # [s] from the ELM onset, bins of the fast signals
+ELM_FAST_STEP = 0.2e-3                             # [s] bin width (0.5 ms for the 1 ms probe samples)
+ELM_SLOW_EDGES = np.array([-2, 0, 3, 6, 10, 15]) * 1e-3    # [s] bins of the slow-sampled diagnostics (TS, CXRS, DSS)
+# integration window [s] of the slow diagnostics that hold their samples (default: the slow frame width)
+ELM_WINDOWS = {"charge_exchange": 8e-3, "spectrometer_visible": 5e-3, "thomson_scattering": 0.0}
+ELM_FLAG_MIN_STEP = 2e-3       # only groups sampled this slowly (or slower) get an `elm_affected` flag
+HELD_LEAVES = ("data", "emissivity")               # arrays of the held diagnostics that get an ELM average
+HELD_IDS = ("thomson_scattering", "charge_exchange", "spectrometer_visible")
+
+
+def setup_elm(det):
+    """Fill ELM from the detection result (ELM mode and ELMy shots only): peaks, onsets (refined on the reference
+    trace), amplitudes, size class (small / large by the median amplitude) and the stationary interval."""
+    global ELM
+    ELM = None
+    if MODE != "elm" or not det["elmy"] or not len(det["times"]):
+        return
+    peaks = np.sort(np.asarray(det["times"], float))
+    tr = det.get("trace")
+    if tr is not None:
+        onsets, amp, pkt = elm_sync.refine_onsets(tr[0], tr[1], peaks)
+        peaks = np.where(np.isfinite(pkt), pkt, peaks)        # the time of the maximum of the reference trace
+    else:
+        onsets, amp = np.full(peaks.size, np.nan), np.full(peaks.size, np.nan)
+    bad = ~np.isfinite(onsets)
+    onsets[bad] = peaks[bad]                                  # no onset found: the peak (amplitude stays NaN)
+    iv = ELM_INTERVAL or (max(T_START, float(onsets.min()) + ELM_SETTLE), T_END)
+    in_iv = (onsets >= iv[0]) & (onsets <= iv[1])
+    cls, thr = elm_sync.size_classes(amp, in_iv)
+    ELM = {"peaks": peaks, "onsets": onsets, "amplitude": amp, "cls": cls, "in_interval": in_iv,
+           "interval": (float(iv[0]), float(iv[1])), "threshold": thr, "n_refined": int((~bad).sum()),
+           "reference": det.get("best") or ""}
+    print(f"  ELM list: {peaks.size} ELMs ({int((~bad).sum())} onsets refined on {ELM['reference']}); stationary "
+          f"interval {iv[0]:.3f}-{iv[1]:.3f} s: {int(in_iv.sum())} ELMs, size threshold {thr:.3g}")
+    if in_iv.sum() < 2 * elm_sync.MIN_ELM:
+        print(f"  WARNING: only {int(in_iv.sum())} ELMs in the interval for the ELM averages")
+
+
+def elm_block(t, arrays, units=None, step=None, edges=None):
+    """ELM-synchronised averages of `arrays` {name: array with time on the last axis} sampled at native times t,
+    for the `elm_average` group of a diagnostic (None outside ELMy shots). Fast signals: bins of `step`
+    (default ELM_FAST_STEP) over ELM_FAST_RANGE from the onset; slow-sampled ones: pass edges=ELM_SLOW_EDGES."""
+    if ELM is None:
+        return None
+    t = np.asarray(t, float).ravel()
+    arrays = {k: np.asarray(v, float) for k, v in arrays.items()}
+    for k, v in list(arrays.items()):                       # a trace with a few more values than time stamps: trim
+        if v.shape[-1] != t.size:
+            n = min(v.shape[-1], t.size)
+            if abs(v.shape[-1] - t.size) > 3 or n < 10:
+                print(f"  note: no ELM average of '{k}': {v.shape[-1]} values but {t.size} time stamps")
+                return None
+            arrays[k] = v[..., :n]
+            t = t[:n]
+    if edges is None:
+        step = step or ELM_FAST_STEP
+        edges = np.arange(ELM_FAST_RANGE[0], ELM_FAST_RANGE[1] + step / 2, step)
+    keep = (t >= ELM["interval"][0] - 0.02) & (t <= ELM["interval"][1] + 0.02)
+    if keep.sum() < 10:
+        return None
+    r = elm_sync.sync_average(t[keep], {k: v[..., keep] for k, v in arrays.items()},
+                              ELM["onsets"], ELM["cls"], ELM["in_interval"], edges)
+    if r is None:
+        return None
+    for c in elm_sync.CLASSES:
+        for nm, u in (units or {}).items():
+            if nm in r[c] and u:
+                r[c][nm]["units"] = u
+    r["interval"] = np.array(ELM["interval"])
+    r["description"] = ("averages over the ELMs with onset in `interval`, in bins of time since the ELM onset; "
+                        "all / small / large = all ELMs / the half with the smaller / larger amplitude; "
+                        "n = samples, n_elm = ELMs per bin; mean and std are NaN in bins reached by fewer than "
+                        f"{elm_sync.MIN_ELM} ELMs; samples contaminated by a neighbouring ELM are left out")
+    return r
+
+
+def window_mean(Y, t, frames, window, keep=None):
+    """Mean of Y (time on the last axis, native times t) in [f - window/2, f + window/2) for each frame f, using
+    only the samples with keep True; also the number of samples. NaN where a window holds none."""
+    Y, t = np.asarray(Y, float), np.asarray(t, float).ravel()
+    lo = np.searchsorted(t, frames - window / 2, side="left")
+    hi = np.searchsorted(t, frames + window / 2, side="left")
+    out = np.full(Y.shape[:-1] + (frames.size,), np.nan)
+    cnt = np.zeros(frames.size, np.int32)
+    for i in range(frames.size):
+        seg = Y[..., lo[i]:hi[i]]
+        if keep is not None:
+            seg = seg[..., keep[lo[i]:hi[i]]]
+        cnt[i] = seg.shape[-1]
+        if seg.shape[-1]:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                out[..., i] = np.nanmean(seg, axis=-1)
+    return out, cnt
+
+
+def window_max(y, t, frames, window):
+    """Maximum of the 1-D signal y(t) in [f - window/2, f + window/2) for each frame f (NaN if none)."""
+    y, t = np.asarray(y, float).ravel(), np.asarray(t, float).ravel()
+    lo = np.searchsorted(t, frames - window / 2, side="left")
+    hi = np.searchsorted(t, frames + window / 2, side="left")
+    out = np.full(frames.size, np.nan)
+    for i in range(frames.size):
+        if hi[i] > lo[i] and np.isfinite(y[lo[i]:hi[i]]).any():
+            out[i] = np.nanmax(y[lo[i]:hi[i]])
+    return out
+
+
+def add_elm_flags(node, ids):
+    """Add `elm_affected` (uint8 per frame: 1 if an ELM crash/recovery overlaps the integration interval of the
+    sample, see elm_sync.affected) to every group of `node` that is sampled on the slow grid or slower. Groups that
+    hold samples use the time of the held sample (time_sample)."""
+    if isinstance(node, Missing_group) or not isinstance(node, dict):
+        return
+    t = node.get("time")
+    if t is not None and np.ndim(t) == 1 and np.size(t) > 3 and native_step(t) >= ELM_FLAG_MIN_STEP:
+        held = "time_sample" in node
+        ts = np.asarray(node["time_sample"] if held else t, float)
+        w = ELM_WINDOWS.get(ids, native_step(t)) if (held or ids in ELM_WINDOWS) else native_step(t)
+        node["elm_affected"] = elm_sync.affected(ts, w, ELM["onsets"])
+        node["elm_affected_description"] = (f"1 if an ELM overlaps the sample (integration window {w * 1e3:g} ms) "
+                                            f"between {elm_sync.PRE * 1e3:g} ms before the onset and "
+                                            f"{elm_sync.POST * 1e3:g} ms after it")
+    for k, v in list(node.items()):
+        if isinstance(v, dict):
+            add_elm_flags(v, ids)
+
+
+def add_held_averages(node, ids, path=()):
+    """ELM averages of the diagnostics that hold slow samples (TS, CXRS, DSS): written as `elm_average` next to the
+    time_sample / measured of each group, from the real samples only, in the bins ELM_SLOW_EDGES (the samples have
+    their own integration windows: this is an average in time since the ELM, not a resolved ELM response)."""
+    if isinstance(node, Missing_group) or not isinstance(node, dict):
+        return
+    if "time_sample" in node and "measured" in node:
+        meas = np.asarray(node["measured"]).astype(bool)
+        n = meas.size
+        arrays, units = {}, {}
+
+        def collect(d, trail):
+            for k, v in d.items():
+                if isinstance(v, dict) and not isinstance(v, Missing_group):
+                    collect(v, trail + (k,))
+                elif k in HELD_LEAVES and np.ndim(v) >= 1 and np.asarray(v).dtype.kind == "f":
+                    axes = [a for a, sz in enumerate(np.shape(v)) if sz == n]
+                    if not axes:
+                        continue
+                    ax = axes[0] if ids == "thomson_scattering" else axes[-1]
+                    name = "_".join(x for x in trail if x != "spectral_line") or k
+                    if k != "data" and not name.endswith(k):
+                        name += "_" + k
+                    arrays[name] = np.moveaxis(np.asarray(v, float), ax, -1)[..., meas]
+                    units[name] = UNITS_BY_PARENT.get((trail[-1] if trail else "", k), UNITS.get(k, ""))
+        collect({k: v for k, v in node.items() if isinstance(v, dict)}, ())
+        for k in HELD_LEAVES:                                  # arrays directly in the node
+            if k in node and np.ndim(node[k]) >= 1:
+                collect({k: node[k]}, ())
+        if arrays:
+            ts = np.asarray(node["time_sample"], float)[meas]
+            blk = elm_block(ts, arrays, units, edges=ELM_SLOW_EDGES)
+            if blk is not None:
+                node["elm_average"] = blk
+    for k, v in list(node.items()):
+        if isinstance(v, dict) and k != "elm_average":
+            add_held_averages(v, ids, path + (k,))
+
+
+# --------------------------------------------------------------------------
 # One function per diagnostic: (matfile dict) -> dict
 # --------------------------------------------------------------------------
 def bolo_geometry(b):
@@ -474,11 +675,40 @@ def d_ts(m):
             **sample_info(s.t)}
 
 
+def lp_target_current(r, z, probe_ids, j):
+    """Ion current to a target [A], assuming toroidal symmetry: 2 pi * integral of R * j ds along the row of probes
+    (probes in the order of their numbers, s = distance along them), j = ion saturation current density projected on
+    the surface (probe, t) [A/m^2]. Only the probes with data at each time enter (the integral interpolates linearly
+    across a missing probe, the unmeasured ends do not contribute), so it is NaN with fewer than 3 valid probes.
+    Also returns the maximum and mean j over the valid probes and their number."""
+    o = np.argsort(probe_ids)
+    r, z, j = np.asarray(r, float)[o], np.asarray(z, float)[o], np.asarray(j, float)[o]
+    s_ = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(r), np.diff(z)))])
+    cur = np.full(j.shape[1], np.nan)
+    nval = np.sum(np.isfinite(j), axis=0)
+    for i in np.flatnonzero(nval >= 3):
+        v = np.isfinite(j[:, i])
+        f_, x_ = r[v] * j[v, i], s_[v]
+        cur[i] = 2 * np.pi * np.sum(0.5 * (f_[1:] + f_[:-1]) * np.diff(x_))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        jmax, jmean = np.nanmax(j, axis=0), np.nanmean(j, axis=0)
+    return cur, jmax, jmean, nval
+
+
 def d_lp(m):
     """embedded = all probes; inner_target / outer_target = subsets of them.
 
-    NOT resampled: every native sample (10 ms) between T_START and T_END is kept,
-    on the group's own time vector `t`, so arrays are (probe, t_native)."""
+    Slow quantities (sweep fits, 10 ms): NOT resampled, every native sample between T_START and T_END is kept on
+    the group's own time vector `time`, arrays are (probe, t_native).
+    ELM mode adds, from the 1 ms ion saturation current density (Jsat2; NOT available at a finer step, so the fast
+    quantities are on their own native 1 ms time, never interpolated onto the 0.2 ms grid):
+      <subset>/binned_5ms/   the 1 ms j_i_saturation profile on the 5 ms grid: mean over all samples and over the
+                             inter-ELM samples only (not within the ELM crash/recovery window), with their numbers
+      <target>/fast/         time, ion_current [A] (toroidal integral over the target), j_i_saturation_max / _mean over
+                             the probes, n_probes_valid
+      <target>/elm_average/  ELM-synchronised averages of j_i_saturation (probe, bin) and ion_current
+    The per-probe fast arrays of earlier versions are no longer stored."""
     L = get(m, "LPdata")
     probes = np.asarray(get(L, "probes")).astype(int)
     fit = get(L, "FourParamsFit")
@@ -486,8 +716,12 @@ def d_lp(m):
     t_lp = crop(L.time, L.time, 0)[1]
 
     fast = MODE == "elm" and hasattr(L, "Jsat2") and hasattr(L, "time2")
+    if fast:
+        jp_all, tf = crop(np.asarray(L.Jsat2), L.time2, 1)              # (probe, t) native 1 ms samples
+        step_f = native_step(tf)
+        aff = elm_sync.affected(tf, step_f, ELM["onsets"]) if ELM is not None else np.zeros(tf.size, np.uint8)
 
-    def subset(sel):
+    def subset(sel, target):
         """j_i_parallel = ion saturation current density along B (the quantity fitted); j_i_saturation =
         its projection on the target surface, j_i_parallel * |sin(b_field_angle)| (angle in degrees: the
         same factor as in power_flux_perpendicular = gamma * T_e * j_i_saturation)."""
@@ -500,20 +734,37 @@ def d_lp(m):
                            ("rho", L.rho_psi), ("power_flux_perpendicular", fit.Pperp)]:
             d[out_n] = crop(np.asarray(arr)[sel], L.time, 1)[0]         # (probe, t)
         d["j_i_saturation"] = d["j_i_parallel"] * np.abs(np.sin(np.deg2rad(d["b_field_angle"])))
-        if fast:                       # 1 ms ion saturation current density, on the fast grid
-            jp = resample(np.asarray(L.Jsat2)[sel], L.time2, 1)
-            sp = resample(np.asarray(L.Jsat2_std)[sel], L.time2, 1)
-            # the 10 ms angle samples are interpolated in time on the fast grid
-            ang = np.array([np.interp(T_FRAMES, t_lp, a) for a in d["b_field_angle"]]).reshape(-1, T_FRAMES.size)
-            s_ = np.abs(np.sin(np.deg2rad(ang)))
-            d["fast"] = {"time": T_FRAMES, "j_i_parallel": jp, "j_i_parallel_sigma": sp,
-                         "j_i_saturation": jp * s_, "j_i_saturation_sigma": sp * s_}
+        if fast:
+            # the 10 ms angle samples are interpolated in time on the 1 ms samples
+            ang = np.array([np.interp(tf, t_lp, a) for a in d["b_field_angle"]]).reshape(-1, tf.size)
+            js = jp_all[sel] * np.abs(np.sin(np.deg2rad(ang)))             # j_i_saturation, 1 ms
+            with on_grid("slow"):
+                fr, w = T_FRAMES, WINDOW
+                mean_all, n_all = window_mean(js, tf, fr, w)
+                d["binned_5ms"] = {"time": fr, "j_i_saturation": mean_all, "n_samples": n_all,
+                                   "description": "1 ms j_i_saturation averaged in the 5 ms frames of the slow grid"}
+                if ELM is not None:
+                    mean_in, n_in = window_mean(js, tf, fr, w, keep=(aff == 0))
+                    d["binned_5ms"].update({"j_i_saturation_inter_elm": mean_in, "n_samples_inter_elm": n_in})
+                    d["binned_5ms"]["description"] += ("; _inter_elm: only the samples outside "
+                                                       f"[{-elm_sync.PRE * 1e3:g}, +{elm_sync.POST * 1e3:g}] ms of an ELM onset")
+            if target:
+                cur, jmax, jmean, nval = lp_target_current(pos[sel, 0], pos[sel, 1], probes[sel], js)
+                d["fast"] = {"time": tf, "ion_current": cur, "ion_current_units": "A",
+                             "j_i_saturation_max": jmax, "j_i_saturation_mean": jmean, "n_probes_valid": nval,
+                             "native_step": step_f, "native_step_units": "s",
+                             "description": "native 1 ms samples (not interpolated); ion_current = 2 pi integral of "
+                                            "R j_i_saturation ds along the probes (toroidal symmetry assumed)"}
+                blk = elm_block(tf, {"j_i_saturation": js, "ion_current": cur},
+                                {"j_i_saturation": "A/m^2", "ion_current": "A"}, step=max(ELM_FAST_STEP, 0.5 * step_f))
+                if blk is not None:
+                    d["elm_average"] = blk
         return d
 
     return {"time": t_lp, "time_resampling": "none (native samples)",
-            "embedded": subset(np.ones(probes.shape, bool)),
-            "inner_target": subset((probes >= 136) & (probes <= 190)),
-            "outer_target": subset((probes >= 1) & (probes <= 42))}
+            "embedded": subset(np.ones(probes.shape, bool), False),
+            "inner_target": subset((probes >= 136) & (probes <= 190), True),
+            "outer_target": subset((probes >= 1) & (probes <= 42), True)}
 
 
 # Port each IR camera looks through: which poloidal axis the port *thickness* runs along.
@@ -563,6 +814,9 @@ def ir_port(IR, cam):
 
 
 def d_ir(m):
+    """camera_ir/<camera>/: profiles and total_power on the slow grid (5 ms mean of the native 0.08-0.13 ms samples),
+    `fast/` = total_power (mean of the native samples in each fast frame) and total_power_max on the fast grid, and
+    `elm_average/` (ELM-synchronised, from the native samples) of the total power and the perpendicular heat flux."""
     IR = get(get(m, "EdgeData"), "IR")
     out = {}
     for k, name in (("HIR", "hir"), ("VIR", "vir")):
@@ -577,6 +831,18 @@ def d_ir(m):
                       "distance_separatrix_midplane": resample(i.dru, i.t, 1),
                       "comment": IR_GROUPS[k][1],
                       **sample_info(i.t)}
+            if MODE == "elm":
+                with on_grid("fast"):
+                    out[k]["fast"] = {"time": T_FRAMES,
+                                      "total_power": resample(i.power, i.t, 0, method="mean"),
+                                      "total_power_max": window_max(i.power, i.t, T_FRAMES, WINDOW),
+                                      "native_step": native_step(i.t), "native_step_units": "s",
+                                      "description": "mean and maximum of the native samples (0.08-0.13 ms) in each frame"}
+                blk = elm_block(i.t, {"total_power": np.asarray(i.power, float),
+                                      "power_flux_perpendicular": np.asarray(i.qperp, float)},
+                                {"total_power": "W", "power_flux_perpendicular": "W/m^2"})
+                if blk is not None:
+                    out[k]["elm_average"] = blk
             port, det = ir_port(IR, k), ir_detector(IR, k)
             if port:
                 out[k]["port"] = port
@@ -610,7 +876,7 @@ BARATRON_LOCATIONS = {"div": "divertor", "45d": "floor_lfs", "tmp": "turbo_pump"
 APG_LOCATIONS = {"div": "divertor", "bot": "floor_lfs", "mic": "main_chamber_lfs", "top": "roof_lfs"}
 
 
-def pressure_locations(obj, locations, t):
+def pressure_locations(obj, locations, t, elm=False):
     """barometry/<gauge type>/<location>/{pressure, time, position/{r, z}} + units, one group per port.
     `locations` = {TCV port tag: database name}; a port without a signal in the struct is skipped."""
     pos = gauge_positions(obj)
@@ -621,6 +887,13 @@ def pressure_locations(obj, locations, t):
         out[name] = {"pressure": resample(getattr(obj, "p_" + tag), t, 0), "pressure_units": PRESSURE_UNITS,
                      "time": T_FRAMES, "time_units": "s",
                      **({"position": pos[tag]} if tag in pos else {})}
+        if elm:                                            # fast gauges: ELM-synchronised average of the native signal
+            try:
+                blk = elm_block(t, {"pressure": np.asarray(getattr(obj, "p_" + tag), float)}, {"pressure": PRESSURE_UNITS})
+            except ValueError:                             # trace and time stamps of different lengths
+                blk = None
+            if blk is not None:
+                out[name]["elm_average"] = blk
     if not out:
         raise Missing("no pressure signal")
     return out
@@ -633,7 +906,7 @@ def d_bar(m):
 
 def d_apg(m):
     a = need_available(get(get(m, "EdgeData"), "APG"), "APG")
-    return pressure_locations(a, APG_LOCATIONS, a.t)
+    return pressure_locations(a, APG_LOCATIONS, a.t, elm=True)
 
 
 def mantis_vpar(c):
@@ -864,6 +1137,12 @@ def d_cxrs(m):
             out[key] = str(v) if isinstance(v, str) else float(v)
     if "line_wavelength" in out:
         out["line_wavelength_units"] = "angstrom"
+    if "zeff" in out and out.get("ion_charge"):
+        # Zeff cannot exceed the charge of the measured impurity (6 for C6+): a value stuck at it is an
+        # analysis artefact (seen in the first slices after the L-H transition), not a measurement
+        sat = np.isfinite(out["zeff"]["data"]) & (out["zeff"]["data"] >= 0.999 * out["ion_charge"])
+        out["zeff"]["saturated"] = sat.astype(np.uint8)
+        out["zeff"]["saturated_description"] = "1 where zeff >= ion_charge (stuck at the impurity charge: unreliable)"
     out.update(sample_info(C.time))
     return out
 
@@ -1182,7 +1461,13 @@ def detect_elms(m):
     if energy is not None:
         parts.append(f"energy: W_MHD drops {-1e-3 * energy['mean_drop']:.2f} kJ per ELM "
                      f"({-100 * energy['relative']:.1f}%), t={energy['tstat']:.1f}")
+    trace = None                                             # reference trace for the ELM onsets (positive spikes only)
+    if elmy and best:
+        for name, tt, yy, sg, _ in sigs:
+            if name == best and sg > 0:
+                trace = (np.asarray(tt, float), np.asarray(yy, float))
     out = {"elmy": bool(elmy), "n_available": len(avail), "n_flagged": len(flagged), "energy": energy,
+           "best": best if elmy else None, "trace": trace,
            "signals": res, "summary": "; ".join(parts) or "no usable fast signal",
            "frequency": float(np.median([flagged[k]["frequency"] for k in flagged])) if elmy else np.nan,
            "times": flagged[best]["times"] if (elmy and best) else np.array([])}
@@ -1475,7 +1760,8 @@ def d_pd(m):
 
     One system per installed photodiode (channels whose line of sight is 'Not Installed' are not saved).
     `photon_count` is in photon/s (units of the source) and is a bin average of the 200 kHz signal (no aliasing),
-    on the fast grid. The line of sight is only a text label (no R, Z available). Arrays are (t,)."""
+    on the fast grid; `photon_count_max` is the maximum of the native samples in each bin (the ELM spike);
+    `elm_average/` = ELM-synchronised average of the native signal. The line of sight is only a text label (no R, Z available). Arrays are (t,)."""
     P = get(m, "PDdata")
     t = np.asarray(get(P, "t"), float).ravel()
     names = [n for n in P._fieldnames if re.fullmatch(r"pd\d+", n)]
@@ -1491,16 +1777,20 @@ def d_pd(m):
             skipped.append(i)
             continue
         y = np.asarray(getattr(P, n), float).ravel()
-        a = resample(y[keep], t[keep], 0)
+        a = resample(y[keep], t[keep], 0, method="mean")
         if not np.isfinite(a).any():
             out[f"system_{i}"] = Missing_group("no data (all NaN)")
             continue
+        line = {"photon_count": a, "photon_count_units": unit,
+                "photon_count_max": window_max(y[keep], t[keep], T_FRAMES, WINDOW), "photon_count_max_units": unit,
+                "species": str(atom[i - 1]).strip(), "wavelength": float(wl[i - 1]), "wavelength_units": "nm"}
         out[f"system_{i}"] = {
             "time": T_FRAMES,
             "line_of_sight": {"description": str(los[i - 1]).strip()},
-            "spectral_line": {pd_line_name(atom[i - 1], wl[i - 1]): {
-                "photon_count": a, "photon_count_units": unit,
-                "species": str(atom[i - 1]).strip(), "wavelength": float(wl[i - 1]), "wavelength_units": "nm"}}}
+            "spectral_line": {pd_line_name(atom[i - 1], wl[i - 1]): line}}
+        blk = elm_block(t[keep], {"photon_count": y[keep]}, {"photon_count": unit})
+        if blk is not None:
+            out[f"system_{i}"]["elm_average"] = blk
     if not any(isinstance(v, dict) for v in out.values()):
         raise Missing("no installed photodiode has data")
     if skipped:
@@ -1554,7 +1844,30 @@ IDS_MAP = {
 }
 
 
-def build(src, strict=False, mode="auto", t0=None, t1=None, dt_fast=1e-4, dt_slow=5e-3, mhd_file=None):
+def elm_group():
+    """Top-level `elm` group: the ELM list (peak and onset times, amplitude, size class), the stationary interval of the
+    ELM averages, and the time since the last / to the next ELM onset on the slow and fast frames."""
+    e = ELM
+    grids = {"slow": GRIDS["slow"][0], "fast": GRIDS["fast"][0]}
+    out = {"time_peak": e["peaks"], "time_onset": e["onsets"], "amplitude": e["amplitude"],
+           "in_interval": e["in_interval"].astype(np.uint8), "size_class": e["cls"],
+           "size_class_description": "0 = small, 1 = large (amplitude below / above the median of the ELMs in the "
+                                     "interval), 255 = outside the interval or no amplitude",
+           "interval": np.array(e["interval"]), "size_threshold": e["threshold"],
+           "reference_signal": e["reference"], "onsets_refined": e["n_refined"],
+           "onset_definition": (f"{elm_sync.ONSET_FRAC:g} of the way from the lowest point of the {elm_sync.SMOOTH * 1e3:g} ms-"
+                                f"smoothed reference signal in the {elm_sync.LOOKBACK * 1e3:g} ms before the peak to the peak"),
+           "pre": elm_sync.PRE, "post": elm_sync.POST, "recovery": elm_sync.RECOVERY,
+           "affected_description": "elm_affected flags: an ELM overlaps the sample between `pre` before the onset and "
+                                   "`post` after it"}
+    for tier in ("slow", "fast"):
+        out[tier] = {"time_since_elm": elm_sync.time_since_last(grids[tier], e["onsets"]),
+                     "time_to_elm": elm_sync.time_to_next(grids[tier], e["onsets"]),
+                     "description": f"time since the last / to the next ELM onset at each frame of the {tier} grid"}
+    return out
+
+
+def build(src, strict=False, mode="auto", t0=None, t1=None, dt_fast=2e-4, dt_slow=5e-3, mhd_file=None):
     """Convert the .mat into a dict of groups. mode: 'auto' (default) = ELM time base if the shot
     is an ELMy H-mode according to detect_elms(), else the default 40-frame base; 'default' / 'elm'
     force one of them (with a forced regime: --regime=H -> 'elm', --regime=L -> 'default')."""
@@ -1585,6 +1898,7 @@ def build(src, strict=False, mode="auto", t0=None, t1=None, dt_fast=1e-4, dt_slo
               f"{te.min():.3f} s" + (f"  -> the window starts {te.min() - T_START:.2f} s before the first ELM "
                                     f"(H-mode transition?); use --t0 to move it" if te.min() - T_START > 0.1 else ""))
     shot = int(get(get(m, "EdgeData"), "shot")) if hasattr(m, "EdgeData") else int(m.shot)
+    setup_elm(det)
     db = {}
     for tcv, fn in DIAGNOSTICS.items():
         ids, sub = IDS_MAP[tcv]
@@ -1637,6 +1951,12 @@ def build(src, strict=False, mode="auto", t0=None, t1=None, dt_fast=1e-4, dt_slo
             db[ids]["tcv_name"] = g["tcv_name"]
     set_grid("fast")                                       # root time base = fast grid
     set_hold(False)
+    if ELM is not None:
+        for ids, g in db.items():
+            add_elm_flags(g, ids)
+            if ids in HELD_IDS:
+                add_held_averages(g, ids)
+        db["elm"] = elm_group()
     info = shot_info(m)
     info["_elm_times"] = detect_elms(m)["times"]
     return shot, db, info
@@ -1658,6 +1978,10 @@ UNITS = {
     "psi": "Wb", "psi_axis": "Wb",
     "n_e_average_inside_lcfs": "m^-3", "n_e": "m^-3", "t_e": "eV",
     "v_floating": "V", "j_i_saturation": "A/m^2", "j_i_saturation_sigma": "A/m^2",
+    "j_i_saturation_inter_elm": "A/m^2", "j_i_saturation_max": "A/m^2", "j_i_saturation_mean": "A/m^2",
+    "ion_current": "A", "total_power_max": "W", "photon_count_max": "photon/s", "native_step": "s",
+    "time_peak": "s", "time_onset": "s", "time_since_elm": "s", "time_to_elm": "s", "time_since_elm_edges": "s",
+    "interval": "s", "pre": "s", "post": "s", "recovery": "s",
     "j_i_parallel": "A/m^2", "j_i_parallel_sigma": "A/m^2", "b_field_angle": "deg", "Ti_err": "eV",
 }
 UNITS_BY_PARENT = {("n_e", "data"): "m^-3", ("n_e", "error"): "m^-3", ("t_e", "data"): "eV", ("t_e", "error"): "eV",
@@ -1665,7 +1989,8 @@ UNITS_BY_PARENT = {("n_e", "data"): "m^-3", ("n_e", "error"): "m^-3", ("t_e", "d
                    ("n_e_line_average", "data"): "m^-3", ("n_e_line_average", "error"): "m^-3",     # interferometer (line-averaged)
                    ("n_e_line", "data"): "m^-2", ("n_e_line", "error"): "m^-2",     # (line-integrated)
                    }
-UNITS_ASSUMED = {"power_flux_perpendicular", "power_flux_parallel", "total_power", "parallel_ion_velocity", "emi", "power_density", "brightness", "power_radiated_inside_lcfs",
+UNITS_ASSUMED = {"j_i_saturation_inter_elm", "j_i_saturation_max", "j_i_saturation_mean", "ion_current",
+                 "power_flux_perpendicular", "power_flux_parallel", "total_power", "parallel_ion_velocity", "emi", "power_density", "brightness", "power_radiated_inside_lcfs",
                  "power_radiated_divertor", "power_radiated_xpoint", "power_radiated_total", "psi", "psi_axis", "j_i_saturation", "j_i_saturation_sigma", "j_i_parallel", "j_i_parallel_sigma", "b_field_angle", "Ti", "ni", "vi",
                  "v_floating", "Ti_err", "power_core", "power_div", "power_tot", "power_xpt", "power"}
 
@@ -1711,13 +2036,13 @@ def write_h5(group, d):
 
 
 def convert(src, out_dir=".", strict=False, regime=None, mode="auto", t0=None, t1=None,
-            dt_fast=1e-4, dt_slow=5e-3, mhd_file=None):
+            dt_fast=2e-4, dt_slow=5e-3, mhd_file=None):
     """Convert one STRUCTexp .mat file into <out_dir>/shot_<shot>.h5; return the path.
 
     mode='auto'   : (default) ELM time base if the shot is an ELMy H-mode (detect_elms), else 'default'.
     mode='default': one 40-frame grid (L-mode, 0.6-1.6 s).
-    mode='elm'    : fast grid (dt_fast: heating, valve, pressure gauges, IR) + slow grid (dt_slow: the rest)
-                    on t0-t1 (default 0.6-1.0 s)."""
+    mode='elm'    : fast grid (dt_fast: heating, valve, APG pressure gauges, photodiodes, IR power, ...) + slow grid
+                    (dt_slow: the rest) on t0-t1 (default 0.6-1.2 s), plus the ELM layers (see README)."""
     global REGIME_OVERRIDE
     if regime:
         REGIME_OVERRIDE = regime.strip().upper()[:1]
@@ -1731,7 +2056,7 @@ def convert(src, out_dir=".", strict=False, regime=None, mode="auto", t0=None, t
         f.attrs["time_mode"] = MODE
         f.attrs["t_start"], f.attrs["t_end_window"] = T_START, T_END
         if MODE == "elm":
-            f.attrs["t_info"] = ("`t` = fast grid (heating, valve, pressure gauges, IR; frame centres [s]); all other "
+            f.attrs["t_info"] = ("`t` = fast grid (heating, valve, APG pressure gauges, IR; frame centres [s]); all other "
                                  "diagnostics are on `t_slow` (their groups carry their own `t`); TS, CXRS, IR, "
                                  "MANTIS and DSS hold each sample on the nearest frames, see time_sample / measured")
             f.attrs["dt_fast"], f.attrs["dt_slow"] = GRIDS["fast"][1], GRIDS["slow"][1]
@@ -1777,6 +2102,9 @@ def main(argv):
             mode = a.split("=", 1)[1]
         elif a.startswith("--mhd="):                        # .mat with t_dMHD, dEMHD (separate fetch)
             mhd = a.split("=", 1)[1]
+        elif a.startswith("--elm-interval="):               # stationary interval of the ELM averages: t0,t1 [s]
+            lo_, hi_ = a.split("=", 1)[1].split(",")
+            globals()["ELM_INTERVAL"] = (float(lo_), float(hi_))
         elif a.startswith(("--t0=", "--t1=", "--dt-fast=", "--dt-slow=")):
             k, v = a[2:].split("=", 1)
             opts[k.replace("-", "_")] = float(v)

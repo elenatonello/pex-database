@@ -14,20 +14,21 @@ function failed = build_pex_database(shots, outDir, varargin)
 %     'Baffle'    ''      force 'NINO' or 'SILO' for all shots (default: config/baffles.csv)
 %     'Mode'      'auto'  time base: 'auto' (default) = ELM-resolved base for ELMy H-mode shots,
 %                         detected from the data, else the 40-frame base; or force 'default' / 'elm'.
-%                         ELM base: window 0.6-1.0 s; heating, valve, pressure gauges and IR on a 0.1 ms
-%                         grid, all other diagnostics on a 5 ms grid. Use separate output folders for
-%                         ELM and L-mode databases if you force modes.
+%                         ELM base: window 0.6-1.2 s; fast 0D signals (heating, valve, APG pressure gauges,
+%                         photodiodes, IR power) on a 0.2 ms grid, profiles and all other diagnostics on a 5 ms
+%                         grid, plus ELM flags and ELM-synchronised averages (see README). Use separate output
+%                         folders for ELM and L-mode databases if you force modes.
 %     'Elm'       false   shortcut for 'Mode','elm'
 %     'Window'    []      time window [t0 t1] [s]. If given, it is passed to build_database.py as
 %                         --t0 / --t1 and is also the window of the LIUQE dW_MHD/dt fetch. If empty
-%                         the database defaults apply and dW_MHD/dt is fetched over [0.6 1.0]
+%                         the database defaults apply and dW_MHD/dt is fetched over [0.6 1.2]
 %     'MhdStep'   2e-4    time step of dW_MHD/dt [s] (the LIUQE step we can afford; the database stores it
 %                         interpolated, with its native step in heating/step_power_mhd)
 %
 %   dW_MHD/dt (LIUQE, slow) is only fetched for ELMy H-mode shots: the shot is first fetched without
 %   it, build_database.py --detect decides (from the divertor signals) whether it is ELMy, and only
 %   then LIUQE is run. With 'Mode','elm' it is always fetched, with 'default' never.
-%     'Args'      ''      extra arguments for build_database.py, e.g. '--t0=0.6 --t1=1.2 --dt-slow=5e-3'
+%     'Args'      ''      extra arguments for build_database.py, e.g. '--t0=0.6 --t1=1.6 --elm-interval=0.8,1.4'
 %
 %   Example:
 %     build_pex_database([89437 89837 88306], '/to/the/database');
@@ -82,7 +83,7 @@ for shot = shots(:)'
         mhdArg = '';
         if needMhd
             win = o.Window;
-            if isempty(win), win = [0.6 1.0]; end
+            if isempty(win), win = [0.6 1.2]; end
             fprintf('[%d] ELMy: LIUQE dW_MHD/dt on %g-%g s, step %g s...\n', shot, win(1), win(2), o.MhdStep);
             M = fetch_mhd_energy(shot, win, o.MhdStep);
             if ~isempty(M)

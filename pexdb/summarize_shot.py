@@ -123,7 +123,7 @@ def header(f):
     if a.get("time_mode") == "elm" and "t_slow" in f:
         ts = f["t_slow"][()]
         print(f"  time base: ELM mode, {t[0]:.3f}-{t[-1]:.3f} s | fast grid {len(t)} frames, "
-              f"dt = {a['dt_fast'] * 1e3:.2f} ms (heating, valve, pressure gauges, IR) | slow grid {len(ts)} frames, "
+              f"dt = {a['dt_fast'] * 1e3:.2f} ms (fast 0D signals: heating, valve, APG pressure gauges, photodiodes, IR power) | slow grid {len(ts)} frames, "
               f"dt = {a['dt_slow'] * 1e3:.2f} ms (all other diagnostics; TS, CXRS, MANTIS, DSS hold each "
               f"sample on the nearest frames: time_sample / measured)\n")
     else:

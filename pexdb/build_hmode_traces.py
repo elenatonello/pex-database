@@ -4,7 +4,7 @@ Usage (normally called by matlab/build_hmode_traces.m):
     python3 build_hmode_traces.py source.mat out_dir [--t0=0.6] [--t1=1.6]
 
 source.mat holds EdgeData (TS, LIUQE), heating and shot. The processing is that of build_database.py in
-ELM mode (heating on the 0.1 ms grid, TS held on the 5 ms grid), so shotdb reads the file as usual:
+ELM mode (heating on the 0.2 ms grid, TS held on the 5 ms grid), so shotdb reads the file as usual:
 
     thomson_scattering/{time, n_e_average_inside_lcfs, time_sample, measured}
     heating/{time, power_ohmic, power_ecrh, power_nbi1, power_nbi2, power_dnbi, ...}

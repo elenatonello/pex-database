@@ -24,15 +24,46 @@ Heating power is not used, so high-power L-modes are not mistaken for H-modes. T
 in the file (`elmy`, `elm_frequency`, `elm_detection`, `elm_times`) and printed during the build.
 
 * L-mode (no ELMs): 40 frames, 0.6-1.6 s, 10 ms windows.
-* ELMy H-mode: window 0.6-1.0 s. Heating, valve, pressure gauges, IR and photodiodes on a 0.1 ms grid (4001 frames),
-  all other diagnostics on a 5 ms grid (81 frames, every 10th fast frame). TS, CXRS, MANTIS and
-  DSS are not interpolated: each real sample is held on the nearest frames, and `t_sample` (time of
-  the sample a frame holds) and `measured` (1 on one frame per real sample, 0 on repeats) are stored
-  in their groups. Bolometer, FIR and LIUQE are means over each 5 ms bin.
+* ELMy H-mode: window 0.6-1.2 s (`'Window'` or `--t0/--t1` change it; seeded H-modes that evolve after 1.0 s need
+  more). Three layers, see "ELM layers" below. Fast 0D signals (heating, valve, APG pressure gauges, photodiodes, IR
+  total power) on a 0.2 ms grid `t` (3001 frames, `--dt-fast`); profiles and all other diagnostics on a 5 ms grid
+  `t_slow` (121 frames). TS, CXRS, MANTIS and DSS are not interpolated: each real sample is held on the nearest frames,
+  and `time_sample` (time of the sample a frame holds) and `measured` (1 on one frame per real sample, 0 on repeats) are
+  stored in their groups. Bolometer, FIR, LIUQE, IR and the barometers (BAR) are means over each 5 ms bin.
 
 `'Mode', 'default'` / `'elm'` force one of them; `'Regime', 'L'|'H'` forces the label (and the base
 in auto mode). `shotdb.load(path)` shows slow data on the fast grid by default; `grid="native"` gives
 each group on its own grid (`shot.time_of(path)`).
+
+### ELM layers (ELM mode only)
+1. **Profiles / 2D, 5 ms** (`t_slow`), with flags. Every group sampled at 2 ms or slower gets `elm_affected` (uint8, one per
+   frame): 1 if an ELM overlaps the sample's integration interval between 0.5 ms before the ELM onset and 4 ms after it
+   (`elm/pre`, `elm/post`). Held samples use `time_sample` and the integration window of the diagnostic (CXRS 8 ms, DSS 5 ms,
+   TS 0, others the 5 ms frame, `ELM_WINDOWS` in the builder). `elm/slow/{time_since_elm, time_to_elm}` give the numbers behind the
+   flags, so the cut can be changed afterwards. `charge_exchange/zeff/saturated` marks Zeff stuck at the impurity charge (6 for C6+):
+   unreliable, seen in the first slices after the L-H transition, independent of the ELMs.
+   Langmuir probes: the sweep fits (`t_e`, `n_e`, ...) stay on their native 10 ms; `langmuir_probes/<subset>/binned_5ms/` holds the
+   1 ms `j_i_saturation` profile averaged in the 5 ms frames, over all samples and over the inter-ELM samples only
+   (`j_i_saturation_inter_elm`, `n_samples`, `n_samples_inter_elm`).
+2. **Fast 0D / integrated signals.** Heating, valve and APG pressure on `t` (0.2 ms); photodiodes `spectrometer_visible/photodiode/
+   system_<N>/` (mean and maximum per bin); IR `camera_ir/<camera>/fast/{time, total_power, total_power_max}` (native 0.08-0.13 ms
+   samples averaged in the 0.2 ms frames; the profiles are on the 5 ms grid); Langmuir probes
+   `langmuir_probes/<target>_target/fast/{time, ion_current, j_i_saturation_max, j_i_saturation_mean, n_probes_valid}` where
+   `ion_current` [A] = 2 pi integral of R j_i_saturation ds along the probes (toroidal symmetry assumed). **The probe fast data are
+   1 ms samples**: they are stored on their own native time, not interpolated onto the 0.2 ms grid. The per-probe fast arrays of
+   earlier files (`.../fast/j_i_*`) are no longer stored.
+3. **ELM-synchronised averages**, `<group>/elm_average/` (probes, IR, photodiodes, APG; TS, CXRS and DSS from their held samples).
+   Made at build time from the native data of a stationary interval (`elm/interval`: from 50 ms after the first ELM onset to the end of
+   the window, or `--elm-interval=t0,t1`), in bins of the time since the ELM onset: `time_since_elm` (centres), `time_since_elm_edges`;
+   fast signals from -2 to +12 ms (0.2 ms bins; 0.5 ms for the 1 ms probe samples), slow-sampled ones in 5 bins (-2, 0, 3, 6, 10, 15 ms).
+   For each of `all`, `small`, `large` (ELMs below / above the median amplitude of the interval): `n_elm` per bin and, per quantity,
+   `mean`, `std` (over samples), `n` (samples). Samples contaminated by a neighbouring ELM are left out (a sample after an ELM needs the
+   next onset more than 0.5 ms away; one before an ELM needs the previous one at least 4 ms earlier); mean and std are NaN in bins
+   reached by fewer than 5 ELMs, so with an ELM period of 7-10 ms the late bins stay empty. The held slow samples have their own
+   integration windows (CXRS 8 ms): their averages are in time since the ELM, not an ELM-resolved response.
+   The ELM list is `elm/{time_peak, time_onset, amplitude, size_class, in_interval}`: the peak is the maximum of the reference signal
+   (photodiode D-alpha when there is one), the onset the point where it has risen 10% of the way from its lowest point just before the
+   peak to the peak; `elm_times` at the root are the peaks as detected. Detection (`detect_elms`) is unchanged: it can miss large ELMs.
 
 ### Equilibrium
 `matlab/fetch_equilibrium.m` reads what `tcv_get_ids_equilibrium` reads; arrays have time as the last axis.
@@ -55,7 +86,7 @@ Files built before this layout still open: `shotdb` falls back to their old name
     spectrometer_visible/divertor_spectrometer/system_<N>/   DSS (emissivity, t_i); slow grid
     spectrometer_visible/photodiode/system_<N>/              filtered photodiodes (pd<N>); fast grid
 
-Photodiodes (`pd_get_data`, 200 kHz) are bin-averaged onto the fast grid (0.1 ms in ELM mode). Each system has one
+Photodiodes (`pd_get_data`, 200 kHz) are bin-averaged onto the fast grid (0.2 ms in ELM mode; `photon_count_max` is the maximum of the native samples in each bin, the ELM spike). Each system has one
 line `spectral_line/<name>/` with `photon_count` [photon/s] and attributes `species`, `wavelength` [nm]; `line_of_sight/description`
 is a text label (e.g. "Top Down"). Channel 1 (`D_alpha`, top-down) is the best ELM monitor. Channels marked
 'Not Installed' are not saved (listed in `channels_not_installed`). Files built before this layout hold the DSS
