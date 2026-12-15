@@ -20,7 +20,8 @@ if nargin < 3 || isempty(window), window = [0.6 1.2]; end
 if nargin < 4 || isempty(dtMhd),  dtMhd  = 0; end
 if nargin < 5, outDir = ''; end
 
-CXRSdata    = CXRS_load_MDS(shot, 1, 'result', [], 0, 0);
+param = struct; param.k_plot = 0;                          % no plots
+CXRSdata    = CXRS_get_profiles(shot, 'ALL', [], param);   % all systems: data(i).calc (one per system), exp, proffit
 
 [PDdata] = pd_get_data(shot);
 

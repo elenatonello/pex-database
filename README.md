@@ -40,8 +40,7 @@ each group on its own grid (`shot.time_of(path)`).
    frame): 1 if an ELM overlaps the sample's integration interval between 0.5 ms before the ELM onset and 4 ms after it
    (`elm/pre`, `elm/post`). Held samples use `time_sample` and the integration window of the diagnostic (CXRS 8 ms, DSS 5 ms,
    TS 0, others the 5 ms frame, `ELM_WINDOWS` in the builder). `elm/slow/{time_since_elm, time_to_elm}` give the numbers behind the
-   flags, so the cut can be changed afterwards. `charge_exchange/zeff/saturated` marks Zeff stuck at the impurity charge (6 for C6+):
-   unreliable, seen in the first slices after the L-H transition, independent of the ELMs.
+   flags, so the cut can be changed afterwards. Bad CXRS data are not stored (see "CXRS" below).
    Langmuir probes: the sweep fits (`t_e`, `n_e`, ...) stay on their native 10 ms; `langmuir_probes/<subset>/binned_5ms/` holds the
    1 ms `j_i_saturation` profile averaged in the 5 ms frames, over all samples and over the inter-ELM samples only
    (`j_i_saturation_inter_elm`, `n_samples`, `n_samples_inter_elm`).
@@ -64,6 +63,18 @@ each group on its own grid (`shot.time_of(path)`).
    The ELM list is `elm/{time_peak, time_onset, amplitude, size_class, in_interval}`: the peak is the maximum of the reference signal
    (photodiode D-alpha when there is one), the onset the point where it has risen 10% of the way from its lowest point just before the
    peak to the peak; `elm_times` at the root are the peaks as detected. Detection (`detect_elms`) is unchanged: it can miss large ELMs.
+
+### CXRS
+`CXRS_get_profiles(shot, 'ALL', [], param)` (`param.k_plot = 0`) gives the four spectrometer systems; each is stored as
+`charge_exchange/system_<N>/{time, r, z, rho, gamma, t_i, n_i, zeff, toroidal_velocity | poloidal_velocity}/{data, error}`
+(channel, t). Systems 1-2 look along the toroidal direction (velocity: `toroidal_velocity`), systems 3-4 poloidally
+(`poloidal_velocity`); `view` and `window` (8 ms integration, samples every 24 ms) are attributes. `n_i` is the density of the measured impurity
+(C6+, see `line_name`, `ion_charge`). Bad data are NaN and a system without any good point is left out
+(`systems_without_good_data`); the fitted `proffit` profiles mix the systems and are not stored. Checks (constants `CXRS_*` in the builder,
+reported while building and stored in `system_<N>/quality`): finite values and errors, Ti > 0, n_i > 0, 1 <= Zeff <= 4 (and below
+the ion charge), relative errors <= 100%; a frame is dropped if more than 20% of its finite points exceed the Zeff bound (a stuck
+fit) or if fewer than 5 good points remain. The checks are per point and per frame, not per system: a system that fails in the
+H-mode keeps its good L-mode frames.
 
 ### Equilibrium
 `matlab/fetch_equilibrium.m` reads what `tcv_get_ids_equilibrium` reads; arrays have time as the last axis.

@@ -481,7 +481,7 @@ def add_elm_flags(node, ids):
     if t is not None and np.ndim(t) == 1 and np.size(t) > 3 and native_step(t) >= ELM_FLAG_MIN_STEP:
         held = "time_sample" in node
         ts = np.asarray(node["time_sample"] if held else t, float)
-        w = ELM_WINDOWS.get(ids, native_step(t)) if (held or ids in ELM_WINDOWS) else native_step(t)
+        w = node["window"] if "window" in node else (ELM_WINDOWS.get(ids, native_step(t)) if (held or ids in ELM_WINDOWS) else native_step(t))
         node["elm_affected"] = elm_sync.affected(ts, w, ELM["onsets"])
         node["elm_affected_description"] = (f"1 if an ELM overlaps the sample (integration window {w * 1e3:g} ms) "
                                             f"between {elm_sync.PRE * 1e3:g} ms before the onset and "
@@ -1108,42 +1108,94 @@ def clean_unit(u, default=""):
     return u or default
 
 
-# charge_exchange quantity -> (TCV field, error field). t_i / n_i / toroidal_velocity are those of the
-# impurity ion that emits the CXRS line (C6+ at 529 nm: see the group attributes); zeff is the effective charge.
-CXRS_QUANTITIES = {"t_i": ("Ti", "err_Ti"), "n_i": ("ni", "err_ni"),
-                   "toroidal_velocity": ("vi", "err_vi"), "zeff": ("zeff", "err_zeff")}
+# charge_exchange quantity -> (TCV field, error field). t_i / n_i / velocity are those of the impurity ion that emits
+# the CXRS line (C6+ at 529 nm: see the group attributes); zeff is the effective charge.
+CXRS_QUANTITIES = {"t_i": ("Ti", "err_Ti"), "n_i": ("ni", "err_ni"), "zeff": ("zeff", "err_zeff")}
+# Quality checks (see cxrs_good): a point must be finite with finite errors, Ti > 0, n_i > 0, 1 <= Zeff <= the smaller of
+# CXRS_ZEFF_MAX and the impurity charge, relative errors <= CXRS_MAX_REL_ERR; a frame is dropped if more than
+# CXRS_MAX_BAD_FRACTION of its finite points have Zeff above the bound (the fit is stuck, e.g. at the ion charge) or if fewer
+# than CXRS_MIN_CHANNELS good points are left. Dropped data are NaN in the file: bad data are not stored.
+CXRS_ZEFF_MAX = 4.0
+CXRS_MAX_REL_ERR = 1.0
+CXRS_MAX_BAD_FRACTION = 0.2
+CXRS_MIN_CHANNELS = 5
+
+
+def cxrs_good(c):
+    """Boolean (channel, time) mask of the usable points of one CXRS system `c` (a `calc` struct) and a dict with the
+    counts {finite, good, frames, frames_good, frames_stuck}. Ti, n_i, Zeff (and the velocity) come from one fit, so
+    one mask serves all of them."""
+    f = lambda n: np.asarray(getattr(c, n), float)
+    ti, ni, ze = f("Ti"), f("ni"), f("zeff")
+    ets, eni, eze = f("err_Ti"), f("err_ni"), f("err_zeff")
+    charge = float(c.ion_charge) if hasattr(c, "ion_charge") and np.size(c.ion_charge) else np.inf
+    zmax = min(CXRS_ZEFF_MAX, 0.999 * charge)
+    fin = np.all([np.isfinite(x) for x in (ti, ni, ze, ets, eni, eze)], axis=0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        rel = np.all([np.abs(e / v) <= CXRS_MAX_REL_ERR for v, e in ((ti, ets), (ni, eni), (ze, eze))], axis=0)
+        point = fin & (ti > 0) & (ni > 0) & (ze >= 1) & (ze <= zmax) & rel
+        stuck = np.sum(fin & (ze > zmax), axis=0) > CXRS_MAX_BAD_FRACTION * np.maximum(fin.sum(axis=0), 1)
+    good = point & ~stuck[None, :]
+    enough = good.sum(axis=0) >= CXRS_MIN_CHANNELS
+    good &= enough[None, :]
+    return good, {"finite": int(fin.sum()), "good": int(good.sum()), "frames": int(fin.any(axis=0).sum()),
+                  "frames_good": int(good.any(axis=0).sum()), "frames_stuck": int((stuck & fin.any(axis=0)).sum())}
 
 
 def d_cxrs(m):
-    """charge_exchange/{time, r, z, rho, t_i, n_i, toroidal_velocity, zeff}/{data, error}; arrays (channel, t).
-    Units are those stored in the source struct (note: the velocity is in km/s there); zeff is dimensionless."""
-    # slow diagnostic (24 ms sampling): interpolation (default mode) or nearest-sample hold (ELM mode)
+    """charge_exchange/system_<N>/{time, r, z, rho, gamma, t_i, n_i, zeff, toroidal_velocity | poloidal_velocity}/{data, error};
+    arrays (channel, t), one group per CXRS system (CXRS_get_profiles(shot, 'ALL'): systems 1-4, 20 channels each). The
+    toroidal views (view angle to the toroidal direction below 30 deg: systems 1, 2) measure the toroidal velocity, the poloidal
+    ones (about 90 deg: systems 3, 4) the poloidal one. Only the points that pass cxrs_good are stored (the others are NaN) and a
+    system with no good point is left out (`systems_without_good_data`): bad data are not stored. The fitted profiles
+    (`proffit`) mix the systems and are not stored. Samples are 24 ms apart with an 8 ms window (`window`):
+    interpolation (default mode) or nearest-sample hold (ELM mode). Units are those of the source (velocity in km/s)."""
     cd = get(m, "CXRSdata")
-    C = get(cd, "calc")
-    out = {"time": T_FRAMES, "r": C.R, "z": C.Z,
-           "rho": resample_slow(C.rho, C.time, 1)}
-    for name, (f, ef) in CXRS_QUANTITIES.items():
-        if not hasattr(C, f):
+    systems = np.atleast_1d(get(cd, "data"))
+    out, dropped = {}, []
+    for d in systems:
+        c, n = d.calc, int(d.system)
+        good, st = cxrs_good(c)
+        note = (f"system {n}: {st['good']} of {st['finite']} finite points kept in {st['frames_good']} of "
+                f"{st['frames']} frames ({st['frames_stuck']} frames with a stuck fit)")
+        print("  charge_exchange " + note)
+        if not good.any():
+            dropped.append(n)
             continue
-        u = clean_unit(getattr(C, f + "_units", ""), "-" if name == "zeff" else "")
-        out[name] = {"data": resample_slow(getattr(C, f), C.time, 1),
-                     "error": resample_slow(getattr(C, ef), C.time, 1),
-                     **({"data_units": u, "error_units": u} if u else {})}
-    # the measured ion / line (all quantities refer to it)
-    for key, f in (("line_name", "cxrs_line_name"), ("line_wavelength", "cxrs_line"),
-                   ("ion_charge", "ion_charge"), ("ion_mass_number", "atom_numb")):
-        if hasattr(C, f) and np.size(getattr(C, f)):
-            v = getattr(C, f)
-            out[key] = str(v) if isinstance(v, str) else float(v)
-    if "line_wavelength" in out:
-        out["line_wavelength_units"] = "angstrom"
-    if "zeff" in out and out.get("ion_charge"):
-        # Zeff cannot exceed the charge of the measured impurity (6 for C6+): a value stuck at it is an
-        # analysis artefact (seen in the first slices after the L-H transition), not a measurement
-        sat = np.isfinite(out["zeff"]["data"]) & (out["zeff"]["data"] >= 0.999 * out["ion_charge"])
-        out["zeff"]["saturated"] = sat.astype(np.uint8)
-        out["zeff"]["saturated_description"] = "1 where zeff >= ion_charge (stuck at the impurity charge: unreliable)"
-    out.update(sample_info(C.time))
+        t = np.asarray(c.time, float).ravel()
+        g = np.rad2deg(np.nanmean(np.asarray(c.gamma, float)))
+        poloidal = abs(g - 90.0) < 30.0
+
+        def masked(field):
+            return resample_slow(np.where(good, np.asarray(getattr(c, field), float), np.nan), t, 1)
+        sysd = {"time": T_FRAMES, "r": c.R, "z": c.Z, "gamma": c.gamma, "gamma_units": "rad",
+                "rho": resample_slow(c.rho, t, 1),
+                "view": "poloidal" if poloidal else "toroidal", "view_angle_to_toroidal_mean": float(g),
+                "window": float(c.dtime), "window_units": "s",
+                "quality": {"zeff_max": min(CXRS_ZEFF_MAX, 0.999 * float(c.ion_charge)),
+                            "max_relative_error": CXRS_MAX_REL_ERR, "max_bad_fraction": CXRS_MAX_BAD_FRACTION,
+                            "min_channels": CXRS_MIN_CHANNELS, "finite_points": st["finite"],
+                            "good_points": st["good"], "good_frames": st["frames_good"]}}
+        for name, (f, ef) in CXRS_QUANTITIES.items():
+            u = clean_unit(getattr(c, f + "_units", ""), "-" if name == "zeff" else "")
+            sysd[name] = {"data": masked(f), "error": masked(ef), **({"data_units": u, "error_units": u} if u else {})}
+        vname = "poloidal_velocity" if poloidal else "toroidal_velocity"
+        u = clean_unit(getattr(c, "vi_units", ""), "km/s")
+        sysd[vname] = {"data": masked("vi"), "error": masked("err_vi"), "data_units": u, "error_units": u}
+        # the measured ion / line (all quantities refer to it)
+        for key, f in (("line_name", "cxrs_line_name"), ("line_wavelength", "cxrs_line"),
+                       ("ion_charge", "ion_charge"), ("ion_mass_number", "atom_numb")):
+            if hasattr(c, f) and np.size(getattr(c, f)):
+                v = getattr(c, f)
+                sysd[key] = str(v) if isinstance(v, str) else float(v)
+        if "line_wavelength" in sysd:
+            sysd["line_wavelength_units"] = "angstrom"
+        sysd.update(sample_info(t))
+        out[f"system_{n}"] = sysd
+    if not out:
+        raise Missing("no CXRS system has good data (" + "; ".join(f"system {int(d.system)}" for d in systems) + ")")
+    if dropped:
+        out["systems_without_good_data"] = ",".join(map(str, dropped))
     return out
 
 
@@ -1510,7 +1562,9 @@ def shot_date(m):
                 break
             except ValueError:
                 pass
-    cm = getattr(getattr(getattr(m, "CXRSdata", None), "calc", None), "comment", None)
+    cx = getattr(m, "CXRSdata", None)
+    first = np.atleast_1d(getattr(cx, "data", [None]))[0] if hasattr(cx, "data") else cx    # CXRS_get_profiles: data(i).calc
+    cm = getattr(getattr(first, "calc", None), "comment", None)
     mt = re.search(r"\((\d{1,2}-[A-Za-z]{3}-\d{4} \d{2}:\d{2}:\d{2})\)", cm) if isinstance(cm, str) else None
     if mt:
         found.append(("CXRS", dt.datetime.strptime(mt.group(1), "%d-%b-%Y %H:%M:%S")))
