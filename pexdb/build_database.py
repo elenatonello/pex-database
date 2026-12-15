@@ -371,6 +371,9 @@ ELM_WINDOWS = {"charge_exchange": 8e-3, "spectrometer_visible": 5e-3, "thomson_s
 ELM_FLAG_MIN_STEP = 2e-3       # only groups sampled this slowly (or slower) get an `elm_affected` flag
 HELD_LEAVES = ("data", "emissivity")               # arrays of the held diagnostics that get an ELM average
 HELD_IDS = ("thomson_scattering", "charge_exchange", "spectrometer_visible")
+INTER_ELM_ONLY = ("charge_exchange",)              # too slow for time-since-ELM bins: only the far-from-ELM average
+INTER_ELM_PRE, INTER_ELM_POST = 0.5e-3, 1e-3      # [s] around the onset: the integration window must not touch it
+INTER_ELM_MIN_SAMPLES = 3                          # NaN where fewer ELM-free samples than this reach a channel
 
 
 def setup_elm(det):
@@ -437,6 +440,56 @@ def elm_block(t, arrays, units=None, step=None, edges=None):
                         "n = samples, n_elm = ELMs per bin; mean and std are NaN in bins reached by fewer than "
                         f"{elm_sync.MIN_ELM} ELMs; samples contaminated by a neighbouring ELM are left out")
     return r
+
+
+def cxrs_elm_class(ts, window):
+    """uint8 class of each sample time `ts` [s] with integration window `window` [s], from the ELM onsets:
+    0 = far from any ELM (the window does not touch [onset - INTER_ELM_PRE, onset + INTER_ELM_POST]),
+    2 = an ELM onset inside the window with its first INTER_ELM_POST fully inside too,
+    1 = in between (the ELM only touches an edge of the window)."""
+    ts = np.asarray(ts, float)
+    cls = elm_sync.affected(ts, float(window), ELM["onsets"], pre=INTER_ELM_PRE, post=INTER_ELM_POST).astype(np.uint8)
+    on = np.sort(ELM["onsets"][np.isfinite(ELM["onsets"])])
+    ok = np.isfinite(ts)
+    lo = np.searchsorted(on, ts[ok] - window / 2, side="left")
+    hi = np.searchsorted(on, ts[ok] + window / 2 - INTER_ELM_POST, side="right")
+    cls[ok] = np.where(hi > lo, 2, cls[ok]).astype(np.uint8)
+    return cls
+
+
+def inter_elm_block(t, arrays, units, cls):
+    """`elm_average` of a diagnostic too slow for bins in time since the ELM (CXRS): two averages (mean, std and
+    number of samples per channel) of the samples in the ELM interval, `inter_elm` (class 0: far from any ELM)
+    and `elm_inside` (class 2: an ELM, with its first INTER_ELM_POST, fully inside the integration window;
+    samples where an ELM only touches the window edge are in neither). NaN where fewer than INTER_ELM_MIN_SAMPLES
+    samples reach a channel. A group is left out if no channel has data; None outside ELMy shots."""
+    if ELM is None:
+        return None
+    t = np.asarray(t, float).ravel()
+    cls = np.asarray(cls).ravel()
+    inside = (t >= ELM["interval"][0]) & (t <= ELM["interval"][1])
+    out = {"interval": np.array(ELM["interval"])}
+    for name, c in (("inter_elm", 0), ("elm_inside", 2)):
+        sel = inside & (cls == c)
+        g = {"n_samples": np.array(int(sel.sum()), np.uint16), "time_samples": t[sel]}
+        for nm, Y in arrays.items():
+            m, sd, n = elm_sync._stats(np.asarray(Y, float), sel)
+            thin = n < INTER_ELM_MIN_SAMPLES
+            g[nm] = {"mean": np.where(thin, np.nan, m), "std": np.where(thin, np.nan, sd), "n": n.astype(np.uint16)}
+            if units.get(nm):
+                g[nm]["units"] = units[nm]
+        if any(np.isfinite(g[nm]["mean"]).any() for nm in arrays):
+            out[name] = g
+    if len(out) == 1:
+        return None
+    out["description"] = (
+        "averages of the samples in `interval`, by the position of the ELMs in the integration window: "
+        f"inter_elm = the window does not touch [onset - {INTER_ELM_PRE * 1e3:g} ms, onset + {INTER_ELM_POST * 1e3:g} ms] "
+        f"of any ELM; elm_inside = an ELM onset inside the window with its first {INTER_ELM_POST * 1e3:g} ms inside too "
+        "(this mixes ELM phases: it describes ELM-contaminated samples, not a time-resolved ELM response); samples where "
+        "an ELM only touches the window edge are in neither. n = samples per channel; mean and std are NaN where fewer "
+        f"than {INTER_ELM_MIN_SAMPLES} samples; the per-sample class is `elm_class` of the group")
+    return out
 
 
 def window_mean(Y, t, frames, window, keep=None):
@@ -522,7 +575,16 @@ def add_held_averages(node, ids, path=()):
                 collect({k: node[k]}, ())
         if arrays:
             ts = np.asarray(node["time_sample"], float)[meas]
-            blk = elm_block(ts, arrays, units, edges=ELM_SLOW_EDGES)
+            if ids in INTER_ELM_ONLY:
+                win = float(node["window"]) if "window" in node else ELM_WINDOWS.get(ids, 0.0)
+                tsa = np.asarray(node["time_sample"], float)
+                node["elm_class"] = cxrs_elm_class(tsa, win)               # per frame of the group (held samples)
+                node["elm_class_description"] = (
+                    f"per frame (time_sample, integration window {win * 1e3:g} ms): 0 = far from any ELM, 1 = an ELM "
+                    "only touches an edge of the window, 2 = an ELM inside the window; see elm_average/description")
+                blk = inter_elm_block(ts, arrays, units, node["elm_class"][meas])
+            else:
+                blk = elm_block(ts, arrays, units, edges=ELM_SLOW_EDGES)
             if blk is not None:
                 node["elm_average"] = blk
     for k, v in list(node.items()):

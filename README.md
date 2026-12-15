@@ -51,7 +51,7 @@ each group on its own grid (`shot.time_of(path)`).
    `ion_current` [A] = 2 pi integral of R j_i_saturation ds along the probes (toroidal symmetry assumed). **The probe fast data are
    1 ms samples**: they are stored on their own native time, not interpolated onto the 0.2 ms grid. The per-probe fast arrays of
    earlier files (`.../fast/j_i_*`) are no longer stored.
-3. **ELM-synchronised averages**, `<group>/elm_average/` (probes, IR, photodiodes, APG; TS, CXRS and DSS from their held samples).
+3. **ELM-synchronised averages**, `<group>/elm_average/` (probes, IR, photodiodes, APG; TS, CXRS and DSS from their held samples). CXRS is too sparse for bins in time since the ELM: its `elm_average` holds two averages of the samples in the ELM interval, `inter_elm` (the whole 8 ms window outside onset − 0.5 ms … onset + 1 ms) and `elm_inside` (an ELM onset inside the window with its first 1 ms inside too; samples where an ELM only touches the window edge are in neither), each with mean, std and n per channel and `time_samples`. The per-frame class (0 far, 1 edge, 2 inside) is `elm_class` of each CXRS system, so any other split can be recomputed; a group with no usable sample is left out.
    Made at build time from the native data of a stationary interval (`elm/interval`: from 50 ms after the first ELM onset to the end of
    the window, or `--elm-interval=t0,t1`), in bins of the time since the ELM onset: `time_since_elm` (centres), `time_since_elm_edges`;
    fast signals from -2 to +12 ms (0.2 ms bins; 0.5 ms for the 1 ms probe samples), slow-sampled ones in 5 bins (-2, 0, 3, 6, 10, 15 ms).
