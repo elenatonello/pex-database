@@ -55,7 +55,7 @@ each group on its own grid (`shot.time_of(path)`).
    Made at build time from the native data of a stationary interval (`elm/interval`: from 50 ms after the first ELM onset to the end of
    the window, or `--elm-interval=t0,t1`), in bins of the time since the ELM onset: `time_since_elm` (centres), `time_since_elm_edges`;
    fast signals from -2 to +12 ms (0.2 ms bins; 0.5 ms for the 1 ms probe samples), slow-sampled ones in 5 bins (-2, 0, 3, 6, 10, 15 ms).
-   For each of `all`, `small`, `large` (ELMs below / above the median amplitude of the interval): `n_elm` per bin and, per quantity,
+   For `all` (all the ELMs of the interval; with `--elm-size-classes` also `small`, `large`: ELMs below / above the median amplitude, off by default because in 90834 the two halves do not differ significantly): `n_elm` per bin and, per quantity,
    `mean`, `std` (over samples), `n` (samples). Samples contaminated by a neighbouring ELM are left out (a sample after an ELM needs the
    next onset more than 0.5 ms away; one before an ELM needs the previous one at least 4 ms earlier); mean and std are NaN in bins
    reached by fewer than 5 ELMs, so with an ELM period of 7-10 ms the late bins stay empty. The held slow samples have their own

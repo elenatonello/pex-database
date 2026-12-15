@@ -362,6 +362,7 @@ def need_available(obj, label):
 ELM = None
 ELM_INTERVAL = None            # (t0, t1) [s] stationary interval of the ELM averages (--elm-interval=t0,t1);
                                # default: from ELM_SETTLE after the first ELM onset to the end of the window
+ELM_SIZE_CLASSES = False       # also write the `small` / `large` halves (by amplitude) in `elm_average`: --elm-size-classes
 ELM_SETTLE = 0.05              # [s]
 ELM_FAST_RANGE = (-2e-3, 12e-3)                    # [s] from the ELM onset, bins of the fast signals
 ELM_FAST_STEP = 0.2e-3                             # [s] bin width (0.5 ms for the 1 ms probe samples)
@@ -427,17 +428,19 @@ def elm_block(t, arrays, units=None, step=None, edges=None):
     if keep.sum() < 10:
         return None
     r = elm_sync.sync_average(t[keep], {k: v[..., keep] for k, v in arrays.items()},
-                              ELM["onsets"], ELM["cls"], ELM["in_interval"], edges)
+                              ELM["onsets"], ELM["cls"], ELM["in_interval"], edges,
+                              classes=elm_sync.CLASSES if ELM_SIZE_CLASSES else ("all",))
     if r is None:
         return None
-    for c in elm_sync.CLASSES:
+    for c in (c for c in elm_sync.CLASSES if c in r):
         for nm, u in (units or {}).items():
             if nm in r[c] and u:
                 r[c][nm]["units"] = u
     r["interval"] = np.array(ELM["interval"])
     r["description"] = ("averages over the ELMs with onset in `interval`, in bins of time since the ELM onset; "
-                        "all / small / large = all ELMs / the half with the smaller / larger amplitude; "
-                        "n = samples, n_elm = ELMs per bin; mean and std are NaN in bins reached by fewer than "
+                        + ("all / small / large = all ELMs / the half with the smaller / larger amplitude; "
+                           if ELM_SIZE_CLASSES else "`all` = all ELMs of the interval (size classes were not requested); ")
+                        + "n = samples, n_elm = ELMs per bin; mean and std are NaN in bins reached by fewer than "
                         f"{elm_sync.MIN_ELM} ELMs; samples contaminated by a neighbouring ELM are left out")
     return r
 
@@ -2218,6 +2221,8 @@ def main(argv):
             mode = a.split("=", 1)[1]
         elif a.startswith("--mhd="):                        # .mat with t_dMHD, dEMHD (separate fetch)
             mhd = a.split("=", 1)[1]
+        elif a == "--elm-size-classes":                     # also average the small / large half of the ELMs
+            globals()["ELM_SIZE_CLASSES"] = True
         elif a.startswith("--elm-interval="):               # stationary interval of the ELM averages: t0,t1 [s]
             lo_, hi_ = a.split("=", 1)[1].split(",")
             globals()["ELM_INTERVAL"] = (float(lo_), float(hi_))
