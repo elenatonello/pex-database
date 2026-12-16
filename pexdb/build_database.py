@@ -632,7 +632,14 @@ def d_bolo(m):
         # some shots store the signals as (channel, t) instead of (t, channel)
         print(f"  note: bolometer signals {signals.shape} are (channel, t): transposed")
         signals = signals.T
-    sig = resample(signals, time_for(b, np.shape(signals)[0], ("t", "t_LOS", "t_tot", "t_emi")), 0)
+    if signals.ndim == 2 and signals.shape[1] == np.size(b.chn):
+        sig = resample(signals, time_for(b, np.shape(signals)[0], ("t", "t_LOS", "t_tot", "t_emi")), 0)
+    else:
+        # e.g. 77040: `signals` is one 1-D trace while `chn` lists 112 channels, so no per-channel data:
+        # keep the reconstruction and the powers, and store the brightness as NaN
+        print(f"  WARNING: bolometer signals {signals.shape} do not match the {np.size(b.chn)} channels: "
+              f"no per-channel brightness (NaN); emissivity and powers are kept")
+        sig = np.full((N_FRAMES, np.size(b.chn)), np.nan)
     ident, geometry = bolo_geometry(b)
     if ident is None:                                      # no geometry: measured channels only
         chn, channels = np.asarray(b.chn), sig
@@ -672,8 +679,15 @@ def d_fir(m):
     ok = np.asarray(get(fd, "ok_ch")).astype(bool)        # bad channels -> NaN
 
     def fir(sub):
-        return {"data": resample(np.where(ok, sub.data, np.nan), sub.time, 0),
-                "error": resample(np.where(ok, sub.error, np.nan), sub.time, 0)}
+        data, err, t = np.asarray(sub.data), np.asarray(sub.error), np.asarray(sub.time)
+        if err.shape[0] > t.size and data.shape[0] == t.size:
+            # e.g. 77040: av_dens.error has 50 more samples than data/time; its own time axis is not stored, so
+            # keep the first len(time) (the alignment is a guess; the 10 ms frame means differ by < 1% either way)
+            print(f"  WARNING: FIR error has {err.shape[0]} samples but data/time {t.size}: error truncated to the "
+                  f"first {t.size}")
+            err = err[:t.size]
+        return {"data": resample(np.where(ok, data, np.nan), t, 0),
+                "error": resample(np.where(ok, err, np.nan), t, 0)}
     r = np.asarray(fd.R, float).ravel()
     n = r.size
     top, bottom = np.full(n, FIR_Z_TOP), np.full(n, FIR_Z_BOTTOM)
