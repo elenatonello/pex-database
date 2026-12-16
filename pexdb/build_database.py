@@ -1622,7 +1622,15 @@ def shot_date(m):
             except ValueError:
                 pass
     cx = getattr(m, "CXRSdata", None)
-    first = np.atleast_1d(getattr(cx, "data", [None]))[0] if hasattr(cx, "data") else cx    # CXRS_get_profiles: data(i).calc
+    # CXRS_get_profiles: data(i).calc. CXRS may be absent or empty (no data for the shot): then there is no
+    # timestamp to use, and the other sources decide. (An empty numpy array also has a `.data` attribute.)
+    if cx is None or isinstance(cx, np.ndarray):
+        first = None
+    elif hasattr(cx, "data"):
+        systems = np.atleast_1d(cx.data)
+        first = systems[0] if systems.size else None
+    else:
+        first = cx                                           # older files: one system struct with .calc
     cm = getattr(getattr(first, "calc", None), "comment", None)
     mt = re.search(r"\((\d{1,2}-[A-Za-z]{3}-\d{4} \d{2}:\d{2}:\d{2})\)", cm) if isinstance(cm, str) else None
     if mt:

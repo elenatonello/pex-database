@@ -21,7 +21,8 @@ if nargin < 4 || isempty(dtMhd),  dtMhd  = 0; end
 if nargin < 5, outDir = ''; end
 
 param = struct; param.k_plot = 0;                          % no plots
-CXRSdata    = CXRS_get_profiles(shot, 'ALL', [], param);   % all systems: data(i).calc (one per system), exp, proffit
+CXRSdata = [];
+CXRSdata = CXRS_get_profiles(shot, 'ALL', [], param);   % all systems: data(i).calc (one per system), exp, proffit
 
 [PDdata] = pd_get_data(shot);
 
