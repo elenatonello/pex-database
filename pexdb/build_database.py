@@ -1916,6 +1916,13 @@ def d_pd(m):
         if not np.isfinite(a).any():
             out[f"system_{i}"] = Missing_group("no data (all NaN)")
             continue
+        yw = y[keep][np.isfinite(y[keep])]
+        if np.median(yw) <= 0 or np.ptp(np.percentile(yw, (5, 95))) == 0:
+            # a photon rate is positive: a non-positive median (or a flat trace) is only an offset, e.g. pd7 in
+            # 2022-2026 shots (flat at about -1e8 photon/s): a dead channel, not saved
+            out[f"system_{i}"] = Missing_group(f"no signal (median {np.median(yw):.2g} {unit}, flat/negative offset)")
+            print(f"  photodiode pd{i} ({str(los[i - 1]).strip()}): no signal (median {np.median(yw):.2g}): dropped")
+            continue
         line = {"photon_count": a, "photon_count_units": unit,
                 "photon_count_max": window_max(y[keep], t[keep], T_FRAMES, WINDOW), "photon_count_max_units": unit,
                 "species": str(atom[i - 1]).strip(), "wavelength": float(wl[i - 1]), "wavelength_units": "nm"}
