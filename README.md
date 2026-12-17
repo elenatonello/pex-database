@@ -41,17 +41,14 @@ each group on its own grid (`shot.time_of(path)`).
    (`elm/pre`, `elm/post`). Held samples use `time_sample` and the integration window of the diagnostic (CXRS 8 ms, DSS 5 ms,
    TS 0, others the 5 ms frame, `ELM_WINDOWS` in the builder). `elm/slow/{time_since_elm, time_to_elm}` give the numbers behind the
    flags, so the cut can be changed afterwards. Bad CXRS data are not stored (see "CXRS" below).
-   Langmuir probes: the sweep fits (`t_e`, `n_e`, ...) stay on their native 10 ms; `langmuir_probes/<subset>/binned_5ms/` holds the
-   1 ms `j_i_saturation` profile averaged in the 5 ms frames, over all samples and over the inter-ELM samples only
-   (`j_i_saturation_inter_elm`, `n_samples`, `n_samples_inter_elm`).
+   Langmuir probes: the sweep fits (`t_e`, `n_e`, ...; 10 ms native, inter-ELM data, no ELM resolution) are linearly interpolated on the
+   5 ms grid, so `langmuir_probes/time` is `t_slow`. There is no `elm_average` for the probes.
 2. **Fast 0D / integrated signals.** Heating, valve and APG pressure on `t` (0.2 ms); photodiodes `spectrometer_visible/photodiode/
    system_<N>/` (mean and maximum per bin); IR `camera_ir/<camera>/fast/{time, total_power, total_power_max}` (native 0.08-0.13 ms
    samples averaged in the 0.2 ms frames; the profiles are on the 5 ms grid); Langmuir probes
-   `langmuir_probes/<target>_target/fast/{time, ion_current, j_i_saturation_max, j_i_saturation_mean, n_probes_valid}` where
-   `ion_current` [A] = 2 pi integral of R j_i_saturation ds along the probes (toroidal symmetry assumed). **The probe fast data are
-   1 ms samples**: they are stored on their own native time, not interpolated onto the 0.2 ms grid. The per-probe fast arrays of
-   earlier files (`.../fast/j_i_*`) are no longer stored.
-3. **ELM-synchronised averages**, `<group>/elm_average/` (probes, IR, photodiodes, APG; TS, CXRS and DSS from their held samples). CXRS is too sparse for bins in time since the ELM: its `elm_average` holds two averages of the samples in the ELM interval, `inter_elm` (the whole 8 ms window outside onset − 0.5 ms … onset + 1 ms) and `elm_inside` (an ELM onset inside the window with its first 1 ms inside too; samples where an ELM only touches the window edge are in neither), each with mean, std and n per channel and `time_samples`. The per-frame class (0 far, 1 edge, 2 inside) is `elm_class` of each CXRS system, so any other split can be recomputed; a group with no usable sample is left out.
+   `langmuir_probes/<target>_target/fast/{time, ion_saturation_current}`: the target total current [A] from the 1 ms
+   ion saturation current density, interpolated on the 0.2 ms grid (gaps longer than 2 ms are NaN).
+3. **ELM-synchronised averages**, `<group>/elm_average/` (IR, photodiodes, APG; TS, CXRS and DSS from their held samples). CXRS is too sparse for bins in time since the ELM: its `elm_average` holds two averages of the samples in the ELM interval, `inter_elm` (the whole 8 ms window outside onset − 0.5 ms … onset + 1 ms) and `elm_inside` (an ELM onset inside the window with its first 1 ms inside too; samples where an ELM only touches the window edge are in neither), each with mean, std and n per channel and `time_samples`. The per-frame class (0 far, 1 edge, 2 inside) is `elm_class` of each CXRS system, so any other split can be recomputed; a group with no usable sample is left out.
    Made at build time from the native data of a stationary interval (`elm/interval`: from 50 ms after the first ELM onset to the end of
    the window, or `--elm-interval=t0,t1`), in bins of the time since the ELM onset: `time_since_elm` (centres), `time_since_elm_edges`;
    fast signals from -2 to +12 ms (0.2 ms bins; 0.5 ms for the 1 ms probe samples), slow-sampled ones in 5 bins (-2, 0, 3, 6, 10, 15 ms).
@@ -129,3 +126,12 @@ integrating the MANTIS emissivity along the DSS lines of sight. Files built befo
 `sFront*` / `l*` of the MANTIS routine, which are not used (they were wrong in several shots). Not yet validated
 against an independent measurement.
 
+
+### Langmuir probes (`langmuir_probes/`)
+Same layout in L-mode and ELMy H-mode: `time`, `embedded` (the probes that are not on a target; no current), `inner_target`
+(probes 136-190) and `outer_target` (probes 1-42). Each has `probes`, `position/{r,z}` and the sweep-fit quantities
+(probe, t). Only the two target groups have `ion_saturation_current` [A] (t,) = 2 pi integral of R j_i_saturation ds along the
+probes (toroidal symmetry assumed) over the strike-point leg: from the nearest local extremum of rho below the strike point
+(rho = 1) to the nearest above; NaN at times without exactly one strike point. It is computed on the native samples and then
+given the time vector of the group: native 10 ms in L-mode, interpolated on the 5 ms slow grid in H-mode. In H-mode the
+targets also have `fast/{time, ion_saturation_current}` on the 0.2 ms grid (from the 1 ms samples).

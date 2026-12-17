@@ -283,8 +283,10 @@ def plot_geometry(shots, layers=GEOMETRY_LAYERS, with_equilibrium=True, t=1.0):
                 if found:
                     legend.append(plt.Rectangle((0, 0), 1, 1, fc=col, alpha=0.55,
                                                 label=f"{grp} ports"))
-        if "lp" in layers and s.has("langmuir_probes/embedded/position/r"):
-            points("LP", s["langmuir_probes/embedded/position/r"], s["langmuir_probes/embedded/position/z"],
+        lp = [f"langmuir_probes/{g}/position/" for g in ("embedded", "inner_target", "outer_target")]
+        lp = [q for q in lp if s.has(q + "r")]
+        if "lp" in layers and lp:
+            points("LP", np.concatenate([s[q + "r"] for q in lp]), np.concatenate([s[q + "z"] for q in lp]),
                    "tab:blue", "o", 8)
         if "ts" in layers and s.has("thomson_scattering/r"):
             points("TS", s["thomson_scattering/r"], s["thomson_scattering/z"], "tab:pink", "|", 20)
@@ -434,9 +436,11 @@ def _geometry_layers(s):
         ("bolometer LOS", "bolometer", "tab:blue",
          seg("bolometer/line_of_sight", lw=0.3, alpha=0.5)),
         ("DSS LOS", "spectrometer_visible", "tab:orange", dss_los(lw=0.8)),
-        # "embedded" holds all the probes (the inner / outer target groups are subsets of it)
+        # the probes are split in three groups: embedded (not on a target), inner_target, outer_target
         ("Langmuir probes", "langmuir_probes", "tab:pink",
-         pts("langmuir_probes/embedded/position", marker="o", ms=3, zorder=4)),
+         lambda ax, c: [pts(f"langmuir_probes/{g}/position", marker="o", ms=3, zorder=4)(ax, c)
+                        for g in ("embedded", "inner_target", "outer_target")
+                        if s.has(f"langmuir_probes/{g}/position/r")][0]),
         ("pressure gauge ports", "barometry", "tab:brown", pressure("pressure_gauges")),
         ("IR HIR", "camera_ir", "darkcyan", ir_camera("HIR", lw=3, alpha=0.7)),
         ("IR VIR", "camera_ir", "teal", ir_camera("VIR", lw=3, alpha=0.7)),

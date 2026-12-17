@@ -67,7 +67,7 @@ GRIDS = {}                                # tier -> (frames, window); filled by 
 # ELM mode has three layers (see the README):
 #  1. every profile / 2D quantity on the slow grid (5 ms), with flags telling which samples an ELM affected;
 #  2. fast 0D / integrated signals (HEATING, VALVE, APG, PD, the IR total power, the LP target currents) on the
-#     fast grid (0.2 ms; the LP target currents on their own native 1 ms samples, see d_lp);
+#     fast grid (0.2 ms; the LP target currents interpolated from 1 ms samples, see d_lp);
 #  3. ELM-synchronised averages (`elm_average` groups) of both, made from the native data of a stationary interval.
 # The slow-grid diagnostics hold their samples when they are sampled slower than the slow frames (nearest-sample
 # hold, time_sample / measured) and are averaged in each bin otherwise. WALL is static geometry (no time axis).
@@ -748,51 +748,94 @@ def d_ts(m):
             **sample_info(s.t)}
 
 
-def lp_target_current(r, z, probe_ids, j):
+def _zero_crossings(x, y):
+    """x positions where the piecewise-linear y(x) crosses zero (x increasing, y finite)."""
+    sg = np.sign(y)
+    i = np.flatnonzero(sg[:-1] * sg[1:] < 0)
+    z = x[i] - y[i] * (x[i + 1] - x[i]) / (y[i + 1] - y[i])
+    return np.sort(np.concatenate([z, x[sg == 0]]))
+
+
+def lp_target_current(r, z, probe_ids, j, rho):
     """Ion current to a target [A], assuming toroidal symmetry: 2 pi * integral of R * j ds along the row of probes
     (probes in the order of their numbers, s = distance along them), j = ion saturation current density projected on
-    the surface (probe, t) [A/m^2]. Only the probes with data at each time enter (the integral interpolates linearly
-    across a missing probe, the unmeasured ends do not contribute), so it is NaN with fewer than 3 valid probes.
-    Also returns the maximum and mean j over the valid probes and their number."""
+    the surface (probe, t) [A/m^2]. The integration window follows the strike point (as in the TCV LP routine):
+      * the strike point is where rho (probe, t) crosses 1 along s; exactly one crossing is required, otherwise
+        the current is NaN at that time;
+      * the window runs from the nearest local extremum of rho below the strike point to the nearest one above
+        (where the field lines no longer belong to the strike-point leg), or to the ends of the row if there is none;
+      * inside it, only the probes with data enter (the integral interpolates linearly across a missing probe, the
+        unmeasured ends do not contribute); NaN with fewer than 2 valid probes.
+    Returns the current, the maximum and mean j over the valid probes in the window, their number and the strike point
+    position s [m] (probe row coordinate), all (t,)."""
     o = np.argsort(probe_ids)
-    r, z, j = np.asarray(r, float)[o], np.asarray(z, float)[o], np.asarray(j, float)[o]
+    r, z, j, rho = (np.asarray(a, float)[o] for a in (r, z, j, rho))
     s_ = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(r), np.diff(z)))])
-    cur = np.full(j.shape[1], np.nan)
-    nval = np.sum(np.isfinite(j), axis=0)
-    for i in np.flatnonzero(nval >= 3):
-        v = np.isfinite(j[:, i])
-        f_, x_ = r[v] * j[v, i], s_[v]
-        cur[i] = 2 * np.pi * np.sum(0.5 * (f_[1:] + f_[:-1]) * np.diff(x_))
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        jmax, jmean = np.nanmax(j, axis=0), np.nanmean(j, axis=0)
-    return cur, jmax, jmean, nval
+    nt = j.shape[1]
+    cur, jmax, jmean, ssp = (np.full(nt, np.nan) for _ in range(4))
+    nval = np.zeros(nt, int)
+    for i in range(nt):
+        g = np.isfinite(rho[:, i])
+        if g.sum() < 3:
+            continue
+        sg, rg = s_[g], rho[g, i]
+        sp = _zero_crossings(sg, rg - 1)
+        if sp.size != 1:
+            continue
+        ssp[i] = sp[0]
+        smin, smax = s_[0], s_[-1]
+        sh = _zero_crossings((sg[:-1] + sg[1:]) / 2, np.diff(rg))        # local extrema of rho
+        if sh.size:
+            smin = max([smin, *sh[sh < sp[0]]])
+            smax = min([smax, *sh[sh > sp[0]]])
+        v = np.isfinite(j[:, i]) & (s_ >= smin) & (s_ <= smax)
+        nval[i] = v.sum()
+        if nval[i] > 1:
+            f_, x_ = r[v] * j[v, i], s_[v]
+            cur[i] = 2 * np.pi * np.sum(0.5 * (f_[1:] + f_[:-1]) * np.diff(x_))
+            jmax[i], jmean[i] = j[v, i].max(), j[v, i].mean()
+    return cur, jmax, jmean, nval, ssp
+
+
+ION_CURRENT_DESCRIPTION = ("ion_saturation_current = 2 pi integral of R j_i_saturation ds along the probes of the target "
+                           "(toroidal symmetry assumed), over the strike-point leg: from the nearest local extremum of rho "
+                           "below the strike point (rho = 1) to the nearest above; NaN without exactly one strike point")
+LP_INNER, LP_OUTER = (136, 190), (1, 42)         # probe numbers of the target tiles
 
 
 def d_lp(m):
-    """embedded = all probes; inner_target / outer_target = subsets of them.
+    """langmuir_probes/{time, embedded, inner_target, outer_target}.
 
-    Slow quantities (sweep fits, 10 ms): NOT resampled, every native sample between T_START and T_END is kept on
-    the group's own time vector `time`, arrays are (probe, t_native).
-    ELM mode adds, from the 1 ms ion saturation current density (Jsat2; NOT available at a finer step, so the fast
-    quantities are on their own native 1 ms time, never interpolated onto the 0.2 ms grid):
-      <subset>/binned_5ms/   the 1 ms j_i_saturation profile on the 5 ms grid: mean over all samples and over the
-                             inter-ELM samples only (not within the ELM crash/recovery window), with their numbers
-      <target>/fast/         time, ion_current [A] (toroidal integral over the target), j_i_saturation_max / _mean over
-                             the probes, n_probes_valid
-      <target>/elm_average/  ELM-synchronised averages of j_i_saturation (probe, bin) and ion_current
-    The per-probe fast arrays of earlier versions are no longer stored."""
+    embedded = the probes that are NOT on a target (no ion current); inner_target / outer_target = the target probes.
+    All the sweep-fit quantities (FourParamsFit, 10 ms native; they are inter-ELM data, there is no ELM resolution) are
+    (probe, t) arrays on the group's `time`:
+      default mode (L-mode): the native samples between T_START and T_END, not resampled;
+      ELM mode: linearly interpolated on the slow grid (5 ms), the same time vector as the other slow data.
+    The two target groups also hold `ion_saturation_current` [A] (t,), the total current to the target (strike-point
+    window, see lp_target_current): computed on the native 10 ms samples, then taken to `time` like the rest.
+    ELM mode only: `<target>/fast/{time, ion_saturation_current}`, the same quantity from the 1 ms ion saturation
+    current density (Jsat2) interpolated on the fast grid (0.2 ms)."""
     L = get(m, "LPdata")
     probes = np.asarray(get(L, "probes")).astype(int)
     fit = get(L, "FourParamsFit")
     pos = np.asarray(L.pos)
-    t_lp = crop(L.time, L.time, 0)[1]
+    elm = MODE == "elm"
+    t_nat = np.asarray(L.time, float).ravel()
 
-    fast = MODE == "elm" and hasattr(L, "Jsat2") and hasattr(L, "time2")
-    if fast:
-        jp_all, tf = crop(np.asarray(L.Jsat2), L.time2, 1)              # (probe, t) native 1 ms samples
-        step_f = native_step(tf)
-        aff = elm_sync.affected(tf, step_f, ELM["onsets"]) if ELM is not None else np.zeros(tf.size, np.uint8)
+    def to_time(arr):
+        """(..., t_native) array on the 10 ms samples -> the output time vector of the group."""
+        arr = np.atleast_2d(np.asarray(arr, float))
+        if elm:
+            with on_grid("slow"):
+                return interpolate(arr, t_nat, 1)
+        return crop(arr, t_nat, 1)[0]
+
+    if elm:
+        with on_grid("slow"):
+            t_out = np.array(T_FRAMES)
+    else:
+        t_out = crop(t_nat, t_nat, 0)[1]
+    sat = lambda jpar, ang: jpar * np.abs(np.sin(np.deg2rad(ang)))      # projection on the target surface
 
     def subset(sel, target):
         """j_i_parallel = ion saturation current density along B (the quantity fitted); j_i_saturation =
@@ -805,39 +848,35 @@ def d_lp(m):
                            ("t_e", fit.Te), ("n_e", fit.dens),
                            ("v_floating", fit.Vfl), ("j_i_parallel", fit.Jsat),
                            ("rho", L.rho_psi), ("power_flux_perpendicular", fit.Pperp)]:
-            d[out_n] = crop(np.asarray(arr)[sel], L.time, 1)[0]         # (probe, t)
-        d["j_i_saturation"] = d["j_i_parallel"] * np.abs(np.sin(np.deg2rad(d["b_field_angle"])))
-        if fast:
-            # the 10 ms angle samples are interpolated in time on the 1 ms samples
-            ang = np.array([np.interp(tf, t_lp, a) for a in d["b_field_angle"]]).reshape(-1, tf.size)
-            js = jp_all[sel] * np.abs(np.sin(np.deg2rad(ang)))             # j_i_saturation, 1 ms
-            with on_grid("slow"):
-                fr, w = T_FRAMES, WINDOW
-                mean_all, n_all = window_mean(js, tf, fr, w)
-                d["binned_5ms"] = {"time": fr, "j_i_saturation": mean_all, "n_samples": n_all,
-                                   "description": "1 ms j_i_saturation averaged in the 5 ms frames of the slow grid"}
-                if ELM is not None:
-                    mean_in, n_in = window_mean(js, tf, fr, w, keep=(aff == 0))
-                    d["binned_5ms"].update({"j_i_saturation_inter_elm": mean_in, "n_samples_inter_elm": n_in})
-                    d["binned_5ms"]["description"] += ("; _inter_elm: only the samples outside "
-                                                       f"[{-elm_sync.PRE * 1e3:g}, +{elm_sync.POST * 1e3:g}] ms of an ELM onset")
-            if target:
-                cur, jmax, jmean, nval = lp_target_current(pos[sel, 0], pos[sel, 1], probes[sel], js)
-                d["fast"] = {"time": tf, "ion_current": cur, "ion_current_units": "A",
-                             "j_i_saturation_max": jmax, "j_i_saturation_mean": jmean, "n_probes_valid": nval,
-                             "native_step": step_f, "native_step_units": "s",
-                             "description": "native 1 ms samples (not interpolated); ion_current = 2 pi integral of "
-                                            "R j_i_saturation ds along the probes (toroidal symmetry assumed)"}
-                blk = elm_block(tf, {"j_i_saturation": js, "ion_current": cur},
-                                {"j_i_saturation": "A/m^2", "ion_current": "A"}, step=max(ELM_FAST_STEP, 0.5 * step_f))
-                if blk is not None:
-                    d["elm_average"] = blk
+            d[out_n] = to_time(np.asarray(arr, float)[sel])             # (probe, t)
+        d["j_i_saturation"] = sat(d["j_i_parallel"], d["b_field_angle"])
+        if not target:
+            return d
+        args = (pos[sel, 0], pos[sel, 1], probes[sel])
+        cur = lp_target_current(*args, sat(np.asarray(fit.Jsat, float)[sel], np.asarray(L.ang, float)[sel]),
+                                np.asarray(L.rho_psi, float)[sel])[0]
+        d["ion_saturation_current"] = to_time(cur)[0]
+        d["ion_saturation_current_units"] = "A"
+        d["ion_saturation_current_description"] = ION_CURRENT_DESCRIPTION
+        if elm and hasattr(L, "Jsat2") and hasattr(L, "time2"):
+            t1 = np.asarray(L.time2, float).ravel()
+            cur1 = lp_target_current(*args, sat(np.asarray(L.Jsat2, float)[sel], np.asarray(L.ang2, float)[sel]),
+                                     np.asarray(L.rho_psi2, float)[sel])[0]
+            with on_grid("fast"):
+                d["fast"] = {"time": np.array(T_FRAMES), "ion_saturation_current": interpolate(cur1[None], t1, 1)[0],
+                             "ion_saturation_current_units": "A",
+                             "time_resampling": f"interpolation of the native {native_step(t1) * 1e3:g} ms samples",
+                             "description": ION_CURRENT_DESCRIPTION}
         return d
 
-    return {"time": t_lp, "time_resampling": "none (native samples)",
-            "embedded": subset(np.ones(probes.shape, bool), False),
-            "inner_target": subset((probes >= 136) & (probes <= 190), True),
-            "outer_target": subset((probes >= 1) & (probes <= 42), True)}
+    is_in = (probes >= LP_INNER[0]) & (probes <= LP_INNER[1])
+    is_out = (probes >= LP_OUTER[0]) & (probes <= LP_OUTER[1])
+    return {"time": t_out,
+            "time_resampling": ("linear interpolation of the native 10 ms samples on the slow grid" if elm
+                                else "none (native samples)"),
+            "embedded": subset(~(is_in | is_out), False),
+            "inner_target": subset(is_in, True),
+            "outer_target": subset(is_out, True)}
 
 
 # Port each IR camera looks through: which poloidal axis the port *thickness* runs along.
@@ -2149,7 +2188,7 @@ UNITS = {
     "n_e_average_inside_lcfs": "m^-3", "n_e": "m^-3", "t_e": "eV",
     "v_floating": "V", "j_i_saturation": "A/m^2", "j_i_saturation_sigma": "A/m^2",
     "j_i_saturation_inter_elm": "A/m^2", "j_i_saturation_max": "A/m^2", "j_i_saturation_mean": "A/m^2",
-    "ion_current": "A", "total_power_max": "W", "photon_count_max": "photon/s", "native_step": "s",
+    "ion_saturation_current": "A", "total_power_max": "W", "photon_count_max": "photon/s", "native_step": "s",
     "time_peak": "s", "time_onset": "s", "time_since_elm": "s", "time_to_elm": "s", "time_since_elm_edges": "s",
     "interval": "s", "pre": "s", "post": "s", "recovery": "s",
     "j_i_parallel": "A/m^2", "j_i_parallel_sigma": "A/m^2", "b_field_angle": "deg", "Ti_err": "eV",
@@ -2159,7 +2198,7 @@ UNITS_BY_PARENT = {("n_e", "data"): "m^-3", ("n_e", "error"): "m^-3", ("t_e", "d
                    ("n_e_line_average", "data"): "m^-3", ("n_e_line_average", "error"): "m^-3",     # interferometer (line-averaged)
                    ("n_e_line", "data"): "m^-2", ("n_e_line", "error"): "m^-2",     # (line-integrated)
                    }
-UNITS_ASSUMED = {"j_i_saturation_inter_elm", "j_i_saturation_max", "j_i_saturation_mean", "ion_current",
+UNITS_ASSUMED = {"j_i_saturation_inter_elm", "j_i_saturation_max", "j_i_saturation_mean", "ion_saturation_current",
                  "power_flux_perpendicular", "power_flux_parallel", "total_power", "parallel_ion_velocity", "emi", "power_density", "brightness", "power_radiated_inside_lcfs",
                  "power_radiated_divertor", "power_radiated_xpoint", "power_radiated_total", "psi", "psi_axis", "j_i_saturation", "j_i_saturation_sigma", "j_i_parallel", "j_i_parallel_sigma", "b_field_angle", "Ti", "ni", "vi",
                  "v_floating", "Ti_err", "power_core", "power_div", "power_tot", "power_xpt", "power"}
