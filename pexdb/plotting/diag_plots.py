@@ -420,12 +420,25 @@ def _geometry_layers(s):
             return art
         return draw
 
-    def pressure(grp, **st):
-        """Gauge ports: closed contour (edge) filled with a transparent colour, no markers."""
+    def pressure(grps, **st):
+        """Gauge ports: closed contour (edge) filled with a transparent colour, no markers. The ports of all the
+        gauge groups `grps` are drawn, each once (the turbo pump port is only in the baratron gauges)."""
         def draw(ax, c):
+            ports = {}
+            for grp in grps:
+                if not s.has(f"barometry/{grp}"):
+                    continue
+                with h5py.File(s.path, "r") as f:
+                    names = [k for k, v in f[f"barometry/{grp}"].items()
+                             if isinstance(v, h5py.Group) and "position" in v]
+                for pos in names:
+                    if pos not in ports and s.has(f"barometry/{grp}/{pos}/position/r"):
+                        ports[pos] = f"barometry/{grp}/{pos}/position"
+            if not ports:
+                raise Unavailable("no gauge port position")
             patches = []
-            for pos in ("floor_lfs", "divertor", "main_chamber_lfs", "roof_lfs"):
-                r, z = _rz(s, f"barometry/{grp}/{pos}/position")
+            for pos, base in ports.items():
+                r, z = _rz(s, base)
                 patches.append(ax.add_patch(plt.Polygon(np.column_stack([r, z]), closed=True,
                                                         fc=c, ec=c, alpha=0.5, lw=1.2, **st)))
                 up = z.mean() > 0 or pos == "main_chamber_lfs"
@@ -465,7 +478,7 @@ def _geometry_layers(s):
          lambda ax, c: [pts(f"langmuir_probes/{g}/position", marker="o", ms=3, zorder=4)(ax, c)
                         for g in ("embedded", "inner_target", "outer_target")
                         if s.has(f"langmuir_probes/{g}/position/r")][0]),
-        ("pressure gauge ports", "barometry", "tab:brown", pressure("pressure_gauges")),
+        ("pressure gauge ports", "barometry", "tab:brown", pressure(("pressure_gauges", "baratron_gauges"))),
         ("IR HIR", "camera_ir", "darkcyan", ir_camera("HIR", lw=3, alpha=0.7)),
         ("IR VIR", "camera_ir", "teal", ir_camera("VIR", lw=3, alpha=0.7)),
         ("gas valve", "gas_injection", "tab:olive", valves),
