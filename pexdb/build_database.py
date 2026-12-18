@@ -372,7 +372,8 @@ ELM_FLAG_MIN_STEP = 2e-3       # only groups sampled this slowly (or slower) get
 HELD_LEAVES = ("data", "emissivity")               # arrays of the held diagnostics that get an ELM average
 HELD_IDS = ("spectrometer_visible",)              # still elm_average (DSS); TS and CXRS have elm_analysis (HELD_ANALYSIS)
 HELD_ANALYSIS = {"thomson_scattering": dict(axis=0, phases=("elm", "inter_elm")),     # time on the first axis, instantaneous
-                 "charge_exchange": dict(axis=-1, phases=("inter_elm",))}              # (channel, t); integration window
+                 "charge_exchange": dict(axis=-1, phases=("inter_elm",),                # (channel, t); integration window
+                                         inter=(1e-3, 0.5e-3))}   # [s] shorter recovery than the global window: samples are sparse
 
 
 def setup_elm(det):
@@ -585,7 +586,7 @@ def add_held_analysis(node, ids):
         tsa = np.asarray(node["time_sample"], float)
         n = tsa.size
         w = float(node["window"]) if "window" in node else ELM_WINDOWS.get(ids, 0.0)
-        a, b = elm_sync.INTER_ELM_WINDOW
+        a, b = cfg.get("inter", elm_sync.INTER_ELM_WINDOW)
         sel = elm_sync.window_samples(tsa[meas], ELM["onsets"], ELM["in_interval"],
                                       inter=(a + w / 2, b + w / 2), t_range=ELM["interval"])
         res = {}
@@ -595,7 +596,7 @@ def add_held_analysis(node, ids):
             g = {"time": tsa[frames], "time_units": "s", "time_since_onset": r["time_since_onset"],
                  "elm_index": r["elm_index"].astype(np.int32),
                  "n_elm": int(np.unique(r["elm_index"]).size),
-                 "window": np.array(elm_sync.ELM_WINDOW if ph == "elm" else elm_sync.INTER_ELM_WINDOW, float),
+                 "window": np.array(elm_sync.ELM_WINDOW if ph == "elm" else (a, b), float),
                  "frame": frames.astype(np.int32),
                  "frame_description": "index of the sample in the frames of the group's `time`",
                  **_subset_samples({k: v for k, v in node.items() if isinstance(v, (dict, np.ndarray))}, frames, n,
@@ -605,10 +606,11 @@ def add_held_analysis(node, ids):
             if "time_to_next_onset" in r:
                 g["time_to_next_onset"] = r["time_to_next_onset"]
             res[ph] = g
-        res["description"] = ("real samples only (no hold), at their time_sample, in the windows of elm/windows"
-                              + ("; each sample's whole integration window lies inside the inter-ELM window (the "
-                                 "window widened by half the integration window on each side), so no ELM touches it; "
-                                 "samples an ELM touches are not stored" if w else "")
+        res["description"] = ("real samples only (no hold), at their time_sample, in the windows of elm/windows (or the one stated below)"
+                              + (f"; each sample's whole integration window lies inside the inter-ELM window [{a * 1e3:g} ms "
+                                 f"after the previous onset, {b * 1e3:g} ms before the next] (the window widened by half "
+                                 "the integration window on each side), so no ELM touches it; samples an ELM touches are "
+                                 "not stored" if w else "")
                               + "; arrays as in the parent group, restricted to those samples")
         node["elm_analysis"] = res
         return
