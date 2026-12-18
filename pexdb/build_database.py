@@ -36,7 +36,7 @@ with an `elm` group (ELM list and windows), `elm_affected` flags and `elm_analys
 samples in the ELM / inter-ELM windows, see elm_sync.py); all others the 40-frame base.
 --mode=elm / default force one; --elm is the same as --mode=elm. --regime forces the L/H label (and
 the base when --mode=auto). The NBI1, NBI2 and DNBI powers are stored separately (heating/power_nbi1, power_nbi2, power_dnbi; empty traces are left out) as time traces (window average per frame) in
-all regimes.
+all regimes; in the 40-frame base the chopped DNBI is averaged over the whole frame bin instead (see frame_average).
 Output: <out_dir>/shot_<shot>.h5
 """
 import os
@@ -1851,6 +1851,15 @@ def mean_power(p, t, t0=None, t1=None):
     return float(trapezoid(pp, tt) / (t1 - t0))
 
 
+def frame_average(p, t):
+    """Mean of the raw signal p(t) over contiguous bins, one per frame of the active grid: the bins are bounded
+    by the midpoints between the frames (and by T_START / T_END at the ends), so they tile the window and
+    the stored trace integrates to the energy of the raw one. Used for chopped beams, whose pulses a window
+    narrower than the frame spacing would alias (mean_power does the clipping and the integral)."""
+    edges = np.concatenate([[T_START], 0.5 * (T_FRAMES[1:] + T_FRAMES[:-1]), [T_END]])
+    return np.array([mean_power(p, t, a, b) for a, b in zip(edges[:-1], edges[1:])])
+
+
 def d_heating(m):
     """heating/{time, power_{ohmic,ecrh,nbi1,nbi2,dnbi,mhd}, energy_mhd, step_*}, all on the common frames.
 
@@ -1866,7 +1875,13 @@ def d_heating(m):
                   f"(fetch it over the same window: build_pex_database 'Window')")
         out["time"] = T_FRAMES                               # one time axis for all sources
         out[f"step_{kind}_{src}"] = native_step(tt)          # [s] native sampling step of this trace
-        out[f"{kind}_{src}"] = resample(pp, tt, 0)           # time trace (window average)
+        if src == "dnbi" and MODE != "elm":                  # L-mode: the chopped diagnostic beam (24 ms period) would
+            out[f"{kind}_{src}"] = frame_average(pp, tt)     # alias against 10 ms windows 25 ms apart: average each frame
+            out[f"{kind}_{src}_averaging"] = (               # over its whole bin instead (ELM mode: 0.2 ms grid, resolved)
+                "mean over the whole frame (bins between the frame midpoints), not the usual window: the beam is "
+                "chopped with a period of about 24 ms")
+        else:
+            out[f"{kind}_{src}"] = resample(pp, tt, 0)       # time trace (window average)
     if "time" not in out:
         raise Missing("no heating sources")
     return out
