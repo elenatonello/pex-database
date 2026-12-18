@@ -35,7 +35,7 @@ def _lines(ax, shot, specs, ylabel):
             continue
         if y.ndim > 1:                       # e.g. interferometer channels: mean over good ones
             y = np.nanmean(y, axis=1)
-        ax.plot(shot.t, y * scale, marker="o", ms=3, ls="none", label=label)
+        ax.plot(shot.t, y * scale, ls="-", lw=1.2, label=label)
         drawn = True
     ax.set_ylabel(ylabel)
     ax.grid(alpha=0.3)

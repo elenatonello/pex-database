@@ -27,8 +27,8 @@ def _warn(shot, panel, err):
         print(f"  skip {shot.label}: {panel}: {err}")
 
 
-def _legend(ax, shots, line=True):
-    handles = [plt.Line2D([], [], color=s.color(), marker=s.marker, ls="-" if line else "none",
+def _legend(ax, shots, line=True, marker=True):
+    handles = [plt.Line2D([], [], color=s.color(), marker=s.marker if marker else "", ls="-" if line else "none",
                           label=s.label)
                for s in shots]
     ax.legend(handles=handles, fontsize=8, frameon=False)
@@ -54,7 +54,7 @@ def draw_wall(ax, shot, vessel_color="0.85", tiles_color="k"):
 def time_traces(shots, items, t_range=None, sharex=True, color_by="auto", err_style="bar",
                 capsize=CAPSIZE, figsize=None):
     """items: list of (path, ylabel[, scale[, err_path]]); 1D time series.
-    Markers only; errors (if err_path given) as err_style 'bar' | 'shade' | None."""
+    Drawn as lines (no markers); errors (if err_path given) as err_style 'bar' | 'shade' | None."""
     fig, axes = plt.subplots(len(items), 1, sharex=sharex, squeeze=False,
                              figsize=figsize or (7, 1.9 * len(items) + 0.6))
     for ax, item in zip(axes[:, 0], items):
@@ -71,10 +71,10 @@ def time_traces(shots, items, t_range=None, sharex=True, color_by="auto", err_st
                 continue
             c = s.color(color_by)
             if e is not None and err_style == "bar":
-                ax.errorbar(s.t, y, yerr=e, color=c, marker=s.marker, ms=4, ls="none",
-                            elinewidth=0.8, capsize=capsize, capthick=0.8)
+                ax.errorbar(s.t, y, yerr=e, color=c, ls="-", lw=1.2, elinewidth=0.6, alpha=0.9,
+                            capsize=0)
             else:
-                ax.plot(s.t, y, color=c, marker=s.marker, ms=4, ls="none")
+                ax.plot(s.t, y, color=c, ls="-", lw=1.2)
                 if e is not None and err_style == "shade":
                     ax.fill_between(s.t, y - e, y + e, color=c, alpha=0.2, lw=0)
         ax.set_ylabel(ylabel)
@@ -82,7 +82,7 @@ def time_traces(shots, items, t_range=None, sharex=True, color_by="auto", err_st
         if t_range:
             ax.set_xlim(t_range)
     axes[-1, 0].set_xlabel("t [s]")
-    _legend(axes[0, 0], shots, line=False)
+    _legend(axes[0, 0], shots, line=True, marker=False)
     fig.tight_layout()
     return fig, axes
 
@@ -94,13 +94,13 @@ def profile_grid(shots, rows, times, xlabel, color_by="auto", err_style="bar",
     get(shot) -> (x, y, yerr[, t]) with x, y, yerr shaped (time, space) or
     (space,) for x only; yerr may be None; t is the time axis of the data
     (default: the shot's common 40-frame axis, e.g. Langmuir probes give their
-    own native axis). One column per entry of `times`.
+    own native axis). One column per entry of `times`; the columns of a row share the y axis.
 
     Points are drawn as markers only (no line). err_style: 'bar' = error bars,
     'shade' = shaded band y +- err (drawn through the points in x order),
     None = no errors. ms = marker size; shade = alpha of the marker fill (None = solid
     markers), the edge stays solid."""
-    fig, axes = plt.subplots(len(rows), len(times), sharex="col", squeeze=False,
+    fig, axes = plt.subplots(len(rows), len(times), sharex="col", sharey="row", squeeze=False,
                              figsize=figsize or (3.3 * len(times) + 0.8, 2.3 * len(rows) + 0.6))
     for i, row in enumerate(rows):
         scale = row.get("scale", 1)

@@ -602,9 +602,9 @@ def heating_total(s):
 
 
 def power_summary(shots, color_by="auto", t_range=(0.6, 1.6)):
-    """All powers [kW] on one plot, colour = shot:
-    P_in = ohmic+ECRH+NBI (filled), core radiated power (bolometer power_radiated_inside_lcfs,
-    open), NBI alone (x, only if non-zero) and P_in - P_rad,core (dashed line)."""
+    """All powers [kW] as time traces on one plot, colour = shot:
+    P_in = ohmic+ECRH+NBI (thick solid), core radiated power (bolometer power_radiated_inside_lcfs,
+    thin solid), NBI alone (dotted, only if non-zero) and P_in - P_rad,core (dashed)."""
     fig, ax = plt.subplots(figsize=(7, 4.2))
     nbi_used = False
     for s in shots:
@@ -614,35 +614,31 @@ def power_summary(shots, color_by="auto", t_range=(0.6, 1.6)):
         except Unavailable as ex:
             pt._warn(s, "P_in", ex)
             continue
-        ax.plot(s.t, pin, color=c, marker=s.marker, ms=4, ls="none")
+        ax.plot(s.t, pin, color=c, ls="-", lw=1.8)
         nbi = nbi_total(s)
         if nbi is not None and np.nanmax(nbi) > 0:
-            ax.plot(s.t, nbi * 1e-3, color=c, marker="x", ms=4, ls="none")
+            ax.plot(s.t, nbi * 1e-3, color=c, ls=":", lw=1.5)
             nbi_used = True
         try:
             prad = s["bolometer/power_radiated_inside_lcfs"] * 1e-3
         except Unavailable as ex:
             pt._warn(s, "P_rad,core", ex)
             continue
-        ax.plot(s.t, prad, color=c, marker=s.marker, ms=4, ls="none", mfc="none")
+        ax.plot(s.t, prad, color=c, ls="-", lw=0.9)
         ax.plot(s.t, pin - prad, color=c, ls="--", lw=1)
     ax.set_ylabel("power [kW]")
     ax.set_xlabel("t [s]")
     ax.set_xlim(t_range)
     ax.grid(alpha=0.3)
-    quantities = [plt.Line2D([], [], color="gray", marker="o", ls="none",
-                             label=r"$P_{in}$ (OH+ECRH+NBI)"),
-                  plt.Line2D([], [], color="gray", marker="o", mfc="none", ls="none",
-                             label=r"$P_{rad,core}$"),
+    quantities = [plt.Line2D([], [], color="gray", ls="-", lw=1.8, label=r"$P_{in}$ (OH+ECRH+NBI)"),
+                  plt.Line2D([], [], color="gray", ls="-", lw=0.9, label=r"$P_{rad,core}$"),
                   plt.Line2D([], [], color="gray", ls="--", label=r"$P_{in}-P_{rad,core}$")]
     if nbi_used:
-        quantities.insert(1, plt.Line2D([], [], color="gray", marker="x", ls="none",
-                                        label=r"$P_{NBI}$"))
+        quantities.insert(1, plt.Line2D([], [], color="gray", ls=":", lw=1.5, label=r"$P_{NBI}$"))
     ax.set_ylim(top=ax.get_ylim()[1] * 1.25)                  # headroom for the legends
     leg = ax.legend(handles=quantities, fontsize=8, frameon=False, loc="upper left", ncol=2)
     ax.add_artist(leg)
-    ax.legend(handles=[plt.Line2D([], [], color=s.color(color_by), marker=s.marker, ls="none",
-                                  label=s.label) for s in shots],
+    ax.legend(handles=[plt.Line2D([], [], color=s.color(color_by), ls="-", label=s.label) for s in shots],
               fontsize=8, frameon=False, loc="upper right")
     fig.tight_layout()
     return fig, ax
