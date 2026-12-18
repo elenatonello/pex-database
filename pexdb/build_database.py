@@ -439,6 +439,41 @@ def elm_block(t, arrays, units=None, step=None, edges=None):
     return r
 
 
+def elm_analysis(t, arrays, units=None, window=None):
+    """`elm_analysis` group of a diagnostic: every native sample (time t) of `arrays` {name: array with time on the
+    last axis} that falls in the ELM phase and in the inter-ELM phase of the ELMs of the stationary interval
+    (elm_sync.window_samples), without any averaging. Per phase: time, time_since_onset, [time_to_next_onset],
+    elm_index (index into elm/time_onset) and the arrays restricted to those samples. None outside ELMy shots.
+    window = {"elm": (t0, t1), "inter_elm": (after the previous onset, before the next onset)} [s], default
+    elm_sync.ELM_WINDOW / INTER_ELM_WINDOW; the windows used are stored in the group. Only the samples inside the
+    stationary interval of the ELM analysis are kept."""
+    if ELM is None:
+        return None
+    t = np.asarray(t, float).ravel()
+    arrays = {k: np.asarray(v, float) for k, v in arrays.items()}
+    win = {"elm": elm_sync.ELM_WINDOW, "inter_elm": elm_sync.INTER_ELM_WINDOW, **(window or {})}
+    sel = elm_sync.window_samples(t, ELM["onsets"], ELM["in_interval"], win["elm"], win["inter_elm"],
+                                  t_range=ELM["interval"])
+    out = {}
+    for ph, r in sel.items():
+        idx = r["index"]
+        g = {"time": t[idx], **{k: v for k, v in r.items() if k != "index"}}
+        g["elm_index"] = g["elm_index"].astype(np.int32)
+        for k, v in arrays.items():
+            g[k] = v[..., idx]
+        g["n_elm"] = int(np.unique(r["elm_index"]).size)
+        g["window"] = np.array(win[ph], float)
+        g["window_description"] = (
+            "[first, last] time since the ELM onset kept" if ph == "elm" else
+            "[time after the previous onset the phase starts, time before the next onset it ends]")
+        out[ph] = g
+    out["units_note"] = "native samples of the original data, not resampled or averaged"
+    for ph in ("elm", "inter_elm"):
+        for nm, u in (units or {}).items():
+            out[ph][nm + "_units"] = u
+    return out
+
+
 def cxrs_elm_class(ts, window):
     """uint8 class of each sample time `ts` [s] with integration window `window` [s], from the ELM onsets:
     0 = far from any ELM (the window does not touch [onset - INTER_ELM_PRE, onset + INTER_ELM_POST]),
@@ -954,9 +989,10 @@ def ir_port(IR, cam):
 def d_ir(m):
     """camera_ir/<camera>/: profiles and total_power on the slow grid (5 ms mean of the native 0.08-0.13 ms samples),
     `fast/` = total_power (mean of the native samples in each fast frame), power_flux_perpendicular_max (peak over the
-    target) and where it is (distance to the separatrix, r, z) on the fast grid, and `elm_average/`
-    (ELM-synchronised, from the native samples) of the perpendicular (and parallel, if stored) heat flux profile and
-    the distance of each point to the separatrix; the scalars (total power, peak) are not repeated there: they are the fast traces."""
+    target) and where it is (distance to the separatrix, r, z) on the fast grid, and `elm_analysis/{elm, inter_elm}`:
+    all the native samples of the perpendicular (and parallel, if stored) heat flux profile and the distance of each
+    point to the separatrix that fall in the ELM / inter-ELM window (elm_sync.window_samples); the scalars (total
+    power, peak) are not repeated there: they are the fast traces."""
     IR = get(get(m, "EdgeData"), "IR")
     out = {}
     for k, name in (("HIR", "hir"), ("VIR", "vir")):
@@ -991,12 +1027,12 @@ def d_ir(m):
                     arrs["power_flux_parallel"] = np.asarray(i.qpar, float)
                     units["power_flux_parallel"] = "W/m^2"
                 dru = np.asarray(i.dru, float)
-                if dru.shape == arrs["power_flux_perpendicular"].shape:   # to plot the profile against dsep
+                if dru.shape == arrs["power_flux_perpendicular"].shape:
                     arrs["distance_separatrix_midplane"] = dru
                     units["distance_separatrix_midplane"] = "m"
-                blk = elm_block(i.t, arrs, units)
+                blk = elm_analysis(i.t, arrs, units)
                 if blk is not None:
-                    out[k]["elm_average"] = blk
+                    out[k]["elm_analysis"] = blk
             port, det = ir_port(IR, k), ir_detector(IR, k)
             if port:
                 out[k]["port"] = port
@@ -2118,6 +2154,11 @@ def elm_group(db=None):
            "onset_definition": (f"{elm_sync.ONSET_FRAC:g} of the way from the lowest point of the {elm_sync.SMOOTH * 1e3:g} ms-"
                                 f"smoothed reference signal in the {elm_sync.LOOKBACK * 1e3:g} ms before the peak to the peak"),
            "pre": elm_sync.PRE, "post": elm_sync.POST, "recovery": elm_sync.RECOVERY,
+           "windows": {"elm": np.array(elm_sync.ELM_WINDOW), "inter_elm": np.array(elm_sync.INTER_ELM_WINDOW),
+                       "units": "s",
+                       "description": "default windows of the `elm_analysis` groups, relative to the ELM onset: elm = "
+                                      "[start, end] after the onset; inter_elm = [after the previous onset, before the "
+                                      "next onset]; samples in neither (the recovery) are not stored"},
            "affected_description": "elm_affected flags: an ELM overlaps the sample between `pre` before the onset and "
                                    "`post` after it"}
     dw = elm_delta_w(db) if db is not None else None
@@ -2248,7 +2289,7 @@ UNITS = {
     "j_i_saturation_inter_elm": "A/m^2", "j_i_saturation_max": "A/m^2", "j_i_saturation_mean": "A/m^2",
     "ion_saturation_current": "A", "power_flux_perpendicular_max": "W/m^2", "distance_separatrix_midplane_at_peak": "m",
     "r_at_peak": "m", "z_at_peak": "m", "photon_count_max": "photon/s", "native_step": "s",
-    "time_peak": "s", "time_onset": "s", "time_since_elm": "s", "time_to_elm": "s", "time_since_elm_edges": "s",
+    "time_peak": "s", "time_onset": "s", "time_since_elm": "s", "time_to_elm": "s", "time_since_onset": "s", "time_to_next_onset": "s", "time_since_elm_edges": "s",
     "interval": "s", "pre": "s", "post": "s", "recovery": "s",
     "j_i_parallel": "A/m^2", "j_i_parallel_sigma": "A/m^2", "b_field_angle": "deg", "Ti_err": "eV",
 }

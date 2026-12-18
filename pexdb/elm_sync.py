@@ -24,6 +24,9 @@ TAU_BEFORE = 2e-3         # [s] longest "before the ELM" time kept in the averag
 ONSET_FRAC = 0.1          # onset: this fraction of the way from the baseline to the peak
 LOOKBACK = 3e-3           # [s] the baseline is searched this far (at most) before the peak
 SMOOTH = 0.1e-3           # [s] running mean applied to the reference signal for the onset
+ELM_WINDOW = (0.1e-3, 0.7e-3)      # [s] ELM phase: onset +0.1 ms ... +0.7 ms = the peak (IR, D-alpha: rise starts at 0.1 ms,
+                                   # maximum at 0.3 ms, back to 50 % of the excess at 0.7 ms)
+INTER_ELM_WINDOW = (3e-3, 0.5e-3)  # [s] inter-ELM phase: from this long AFTER the previous onset to this long BEFORE the next
 MIN_ELM = 5               # bins reached by fewer ELMs than this are set to NaN (n and n_elm are still stored)
 
 
@@ -117,6 +120,46 @@ def assign(t, onsets, lo=-TAU_BEFORE):
     valid = np.where(pre_elm, ~has_prev | (tau_prev >= RECOVERY), has_prev & (~has_next | (-tau_next > PRE)))
     valid &= np.isfinite(t) & np.isfinite(tau) & (n > 0)
     return k, tau, valid
+
+
+def window_samples(t, onsets, in_interval, elm=ELM_WINDOW, inter=INTER_ELM_WINDOW, t_range=None):
+    """Which native samples (times t) belong to the ELM phase and to the inter-ELM phase of the ELMs flagged by
+    `in_interval` (same order as `onsets`).
+      ELM phase:       onset + elm[0] <= t <= onset + elm[1] (a negative elm[0]: samples just before an onset belong
+                       to that ELM)
+      inter-ELM phase: previous onset + inter[0] <= t <= next onset - inter[1], for the previous ELM in the interval
+    The ELM phase takes priority; the samples in neither window (the recovery) are dropped. Returns
+    {"elm": {index, time_since_onset, elm_index}, "inter_elm": {index, time_since_onset, time_to_next_onset,
+    elm_index}} with `index` into t and `elm_index` into `onsets` (as given). t_range = (t0, t1): only the samples in
+    that time range (the stationary interval)."""
+    t = np.asarray(t, float).ravel()
+    onsets = np.asarray(onsets, float).ravel()
+    ok = np.isfinite(onsets)
+    order = np.flatnonzero(ok)[np.argsort(onsets[ok])]               # indices of `onsets`, sorted in time
+    on = onsets[order]
+    flag = np.asarray(in_interval, bool).ravel()[order]
+    nxt = np.searchsorted(on, t, side="right")                       # first onset after t
+    prv = nxt - 1                                                    # last onset at or before t
+    big = np.inf
+    dt_prev = np.where(prv >= 0, t - on[np.clip(prv, 0, None)], big) if on.size else np.full(t.size, big)
+    dt_next = np.where(nxt < on.size, on[np.clip(nxt, None, on.size - 1)] - t, big) if on.size else np.full(t.size, big)
+    in_elm_next = (dt_next <= -elm[0]) & (nxt < on.size)
+    in_elm_prev = (dt_prev >= elm[0]) & (dt_prev <= elm[1]) & (prv >= 0)
+    e_idx = np.where(in_elm_next, nxt, prv)                          # the ELM the sample is in (next one takes priority)
+    is_elm = (in_elm_next | in_elm_prev)
+    is_elm &= flag[np.clip(e_idx, 0, on.size - 1)] if on.size else False
+    in_range = np.ones(t.size, bool) if t_range is None else (t >= t_range[0]) & (t <= t_range[1])
+    is_elm &= in_range
+    is_inter = (in_range & (~in_elm_next) & (~in_elm_prev) & (prv >= 0) & (nxt < on.size)
+                & (dt_prev >= inter[0]) & (dt_next >= inter[1]))
+    is_inter &= flag[np.clip(prv, 0, on.size - 1)] if on.size else False
+    out = {}
+    i = np.flatnonzero(is_elm)
+    out["elm"] = {"index": i, "time_since_onset": t[i] - on[e_idx[i]], "elm_index": order[e_idx[i]]}
+    j = np.flatnonzero(is_inter)
+    out["inter_elm"] = {"index": j, "time_since_onset": dt_prev[j], "time_to_next_onset": dt_next[j],
+                        "elm_index": order[prv[j]]}
+    return out
 
 
 def _stats(Y, sel):

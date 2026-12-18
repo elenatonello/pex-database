@@ -116,7 +116,7 @@ def shot_overview(shots, times=(0.8, 1.0, 1.2), x="rho", color_by="auto", save=N
     shots: a Shot or a list. x: radial coordinate of ALL profiles (Thomson, CXRS and
     probes), 'rho' or 'dsep' (distance to the separatrix at the midplane; CXRS
     has no dsep, so the Ti row is dropped). ir_phase of the IR q_perp figure: "time" (the 5 ms profiles at `times`),
-    "elm" (ELM-averaged bins 0-1 ms after the onset) or "inter_elm" (bins from 2 ms on). save: filename prefix; each figure is written to
+    "elm" (all the profiles of the ELM window) or "inter_elm" (all those of the inter-ELM window). save: filename prefix; each figure is written to
     <save>_<name>.<fmt> (png, svg or pdf). Returns {name: fig}. A figure that cannot be built (missing
     diagnostic in every shot, unexpected data) is reported and skipped; the others
     are still made."""
@@ -161,8 +161,9 @@ def main():
                     help="colour rule; 'shot' gives every shot its own colour (default auto: "
                          "regime, else baffle, else shot)")
     ap.add_argument("--ir-phase", choices=("time", "elm", "inter_elm"), default="time",
-                    help="IR q_perp profiles: time = the 5 ms profiles at --times; elm = ELM-averaged bins within 1 ms "
-                         "of the onset; inter_elm = ELM-averaged bins from 2 ms after the onset (ELM-mode files)")
+                    help="IR q_perp profiles: time = the 5 ms profiles at --times; elm = all the profiles in the "
+                         "ELM window (0.1..0.7 ms after the onset); inter_elm = all those in the inter-ELM window "
+                         "(ELM-mode files)")
     ap.add_argument("--save", help="filename prefix: writes <prefix>_<figure>.<format>")
     ap.add_argument("--format", default="png", choices=("png", "svg", "pdf"))
     args = ap.parse_args()
