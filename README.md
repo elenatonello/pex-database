@@ -44,7 +44,7 @@ each group on its own grid (`shot.time_of(path)`).
    Langmuir probes: the sweep fits (`t_e`, `n_e`, ...; 10 ms native, inter-ELM data, no ELM resolution) are linearly interpolated on the
    5 ms grid, so `langmuir_probes/time` is `t_slow`. There is no `elm_average` for the probes.
 2. **Fast 0D / integrated signals.** Heating, valve and APG pressure on `t` (0.2 ms); photodiodes `spectrometer_visible/photodiode/
-   system_<N>/` (mean and maximum per bin); IR `camera_ir/<camera>/fast/{time, total_power, total_power_max}` (native 0.08-0.13 ms
+   system_<N>/` (mean and maximum per bin); IR `camera_ir/<camera>/fast/{time, total_power, power_flux_perpendicular_max, distance_separatrix_midplane_at_peak, r_at_peak, z_at_peak}` (native 0.08-0.13 ms
    samples averaged in the 0.2 ms frames; the profiles are on the 5 ms grid); Langmuir probes
    `langmuir_probes/<target>_target/fast/{time, ion_saturation_current}`: the target total current [A] from the 1 ms
    ion saturation current density, interpolated on the 0.2 ms grid (gaps longer than 2 ms are NaN).

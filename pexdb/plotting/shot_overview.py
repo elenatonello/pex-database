@@ -110,12 +110,13 @@ def shot_page(shot, times=(0.8, 1.1, 1.4), figsize=(13, 9)):
     return fig
 
 
-def shot_overview(shots, times=(0.8, 1.0, 1.2), x="rho", color_by="auto", save=None, fmt="png"):
+def shot_overview(shots, times=(0.8, 1.0, 1.2), x="rho", color_by="auto", save=None, fmt="png", ir_phase="time"):
     """Geometry of all diagnostics, power balance, pressures and separatrix density
     vs line-average density, and upstream / outer-target / inner-target profiles.
     shots: a Shot or a list. x: radial coordinate of ALL profiles (Thomson, CXRS and
     probes), 'rho' or 'dsep' (distance to the separatrix at the midplane; CXRS
-    has no dsep, so the Ti row is dropped). save: filename prefix; each figure is written to
+    has no dsep, so the Ti row is dropped). ir_phase of the IR q_perp figure: "time" (the 5 ms profiles at `times`),
+    "elm" (ELM-averaged bins 0-1 ms after the onset) or "inter_elm" (bins from 2 ms on). save: filename prefix; each figure is written to
     <save>_<name>.<fmt> (png, svg or pdf). Returns {name: fig}. A figure that cannot be built (missing
     diagnostic in every shot, unexpected data) is reported and skipped; the others
     are still made."""
@@ -126,7 +127,7 @@ def shot_overview(shots, times=(0.8, 1.0, 1.2), x="rho", color_by="auto", save=N
         "vs_density": lambda: dp.vs_density(shots, color_by=color_by),
         "power_balance": lambda: dp.power_balance_vs_density(shots, color_by=color_by),
         "vir_vs_hir": lambda: dp.vir_vs_hir(shots, color_by=color_by),
-        "ir_qperp": lambda: dp.ir_qperp_profiles(shots, times, color_by=color_by),
+        "ir_qperp": lambda: dp.ir_qperp_profiles(shots, times, color_by=color_by, phase=ir_phase),
         "upstream": lambda: dp.profiles_ne_te_ti(shots, times, x=x, color_by=color_by),
         "outer_target": lambda: dp.lp_target_profiles(shots, times, target="outer", x=x,
                                                       color_by=color_by),
@@ -159,6 +160,9 @@ def main():
     ap.add_argument("--color-by", choices=("auto", "regime", "baffle", "shot"), default="auto",
                     help="colour rule; 'shot' gives every shot its own colour (default auto: "
                          "regime, else baffle, else shot)")
+    ap.add_argument("--ir-phase", choices=("time", "elm", "inter_elm"), default="time",
+                    help="IR q_perp profiles: time = the 5 ms profiles at --times; elm = ELM-averaged bins within 1 ms "
+                         "of the onset; inter_elm = ELM-averaged bins from 2 ms after the onset (ELM-mode files)")
     ap.add_argument("--save", help="filename prefix: writes <prefix>_<figure>.<format>")
     ap.add_argument("--format", default="png", choices=("png", "svg", "pdf"))
     args = ap.parse_args()
@@ -167,7 +171,7 @@ def main():
         raise SystemExit("matplotlib backend cannot open windows (no display?). Use --save <prefix> "
                          "or set MPLBACKEND=TkAgg / QtAgg / MacOSX.")
     shot_overview(shotdb.load(args.source), tuple(args.times), args.x, args.color_by, save=args.save,
-                  fmt=args.format)
+                  fmt=args.format, ir_phase=args.ir_phase)
     if not args.save:
         plt.show()
 

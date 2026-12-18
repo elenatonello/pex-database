@@ -521,6 +521,31 @@ def window_max(y, t, frames, window):
     return out
 
 
+def window_peak(q, dsep, r, z, t, frames, window):
+    """Peak over position of the profile q (position, t) in [f - window/2, f + window/2) for each frame f: the native
+    sample with the largest peak decides. Returns {peak, dsep, r, z} (frames,): the peak value, its distance to the
+    separatrix (dsep[position, t]) and its (r, z) [position r, z of that sample]; NaN where there is no valid sample."""
+    q, dsep = np.asarray(q, float), np.asarray(dsep, float)
+    t = np.asarray(t, float).ravel()
+    r, z = np.asarray(r, float).ravel(), np.asarray(z, float).ravel()
+    lo = np.searchsorted(t, frames - window / 2, side="left")
+    hi = np.searchsorted(t, frames + window / 2, side="left")
+    out = {k: np.full(frames.size, np.nan) for k in ("peak", "dsep", "r", "z")}
+    good = np.isfinite(q).any(0)
+    pk = np.full(t.size, np.nan)
+    ip = np.zeros(t.size, int)
+    pk[good] = np.nanmax(q[:, good], axis=0)
+    ip[good] = np.nanargmax(q[:, good], axis=0)
+    for n in range(frames.size):
+        seg = pk[lo[n]:hi[n]]
+        if seg.size and np.isfinite(seg).any():
+            j = lo[n] + int(np.nanargmax(seg))
+            out["peak"][n], out["r"][n], out["z"][n] = pk[j], r[ip[j]], z[ip[j]]
+            if dsep.shape == q.shape:
+                out["dsep"][n] = dsep[ip[j], j]
+    return out
+
+
 def add_elm_flags(node, ids):
     """Add `elm_affected` (uint8 per frame: 1 if an ELM crash/recovery overlaps the integration interval of the
     sample, see elm_sync.affected) to every group of `node` that is sampled on the slow grid or slower. Groups that
@@ -928,8 +953,10 @@ def ir_port(IR, cam):
 
 def d_ir(m):
     """camera_ir/<camera>/: profiles and total_power on the slow grid (5 ms mean of the native 0.08-0.13 ms samples),
-    `fast/` = total_power (mean of the native samples in each fast frame) and total_power_max on the fast grid, and
-    `elm_average/` (ELM-synchronised, from the native samples) of the total power and the perpendicular heat flux."""
+    `fast/` = total_power (mean of the native samples in each fast frame), power_flux_perpendicular_max (peak over the
+    target) and where it is (distance to the separatrix, r, z) on the fast grid, and `elm_average/`
+    (ELM-synchronised, from the native samples) of the perpendicular (and parallel, if stored) heat flux profile and
+    the distance of each point to the separatrix; the scalars (total power, peak) are not repeated there: they are the fast traces."""
     IR = get(get(m, "EdgeData"), "IR")
     out = {}
     for k, name in (("HIR", "hir"), ("VIR", "vir")):
@@ -948,12 +975,26 @@ def d_ir(m):
                 with on_grid("fast"):
                     out[k]["fast"] = {"time": T_FRAMES,
                                       "total_power": resample(i.power, i.t, 0, method="mean"),
-                                      "total_power_max": window_max(i.power, i.t, T_FRAMES, WINDOW),
+                                      **{k: v for k, v in zip(
+                                          ("power_flux_perpendicular_max", "distance_separatrix_midplane_at_peak",
+                                           "r_at_peak", "z_at_peak"),
+                                          (lambda w: (w["peak"], w["dsep"], w["r"], w["z"]))(
+                                              window_peak(i.qperp, i.dru, i.r, i.z, i.t, T_FRAMES, WINDOW)))},
                                       "native_step": native_step(i.t), "native_step_units": "s",
-                                      "description": "mean and maximum of the native samples (0.08-0.13 ms) in each frame"}
-                blk = elm_block(i.t, {"total_power": np.asarray(i.power, float),
-                                      "power_flux_perpendicular": np.asarray(i.qperp, float)},
-                                {"total_power": "W", "power_flux_perpendicular": "W/m^2"})
+                                      "description": "total_power = mean of the native samples (0.08-0.13 ms) in each frame; "
+                                                     "power_flux_perpendicular_max = largest peak over the target of "
+                                                     "the native profiles in the frame, with its distance to the "
+                                                     "separatrix and its (r, z) (the sample with the largest peak)"}
+                arrs = {"power_flux_perpendicular": np.asarray(i.qperp, float)}
+                units = {"power_flux_perpendicular": "W/m^2"}
+                if np.size(getattr(i, "qpar", [])) and np.shape(i.qpar) == np.shape(i.qperp):
+                    arrs["power_flux_parallel"] = np.asarray(i.qpar, float)
+                    units["power_flux_parallel"] = "W/m^2"
+                dru = np.asarray(i.dru, float)
+                if dru.shape == arrs["power_flux_perpendicular"].shape:   # to plot the profile against dsep
+                    arrs["distance_separatrix_midplane"] = dru
+                    units["distance_separatrix_midplane"] = "m"
+                blk = elm_block(i.t, arrs, units)
                 if blk is not None:
                     out[k]["elm_average"] = blk
             port, det = ir_port(IR, k), ir_detector(IR, k)
@@ -2205,7 +2246,8 @@ UNITS = {
     "n_e_average_inside_lcfs": "m^-3", "n_e": "m^-3", "t_e": "eV",
     "v_floating": "V", "j_i_saturation": "A/m^2", "j_i_saturation_sigma": "A/m^2",
     "j_i_saturation_inter_elm": "A/m^2", "j_i_saturation_max": "A/m^2", "j_i_saturation_mean": "A/m^2",
-    "ion_saturation_current": "A", "total_power_max": "W", "photon_count_max": "photon/s", "native_step": "s",
+    "ion_saturation_current": "A", "power_flux_perpendicular_max": "W/m^2", "distance_separatrix_midplane_at_peak": "m",
+    "r_at_peak": "m", "z_at_peak": "m", "photon_count_max": "photon/s", "native_step": "s",
     "time_peak": "s", "time_onset": "s", "time_since_elm": "s", "time_to_elm": "s", "time_since_elm_edges": "s",
     "interval": "s", "pre": "s", "post": "s", "recovery": "s",
     "j_i_parallel": "A/m^2", "j_i_parallel_sigma": "A/m^2", "b_field_angle": "deg", "Ti_err": "eV",
