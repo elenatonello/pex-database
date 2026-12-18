@@ -97,7 +97,7 @@ Files built before this layout still open: `shotdb` falls back to their old name
 
 Photodiodes (`pd_get_data`, 200 kHz) are bin-averaged onto the fast grid (0.2 ms in ELM mode; `photon_count_max` is the maximum of the native samples in each bin, the ELM spike). Each system has one
 line `spectral_line/<name>/` with `photon_count` [photon/s] and attributes `species`, `wavelength` [nm]; `line_of_sight/description`
-is a text label (e.g. "Top Down"). Channel 1 (`D_alpha`, top-down) is the best ELM monitor. Channels marked
+is a text label (e.g. "Top Down"), and `line_of_sight/{first_point, second_point}/{r, z}` [m] (scalars, port and wall ends in the poloidal plane, as for the DSS) are given for every installed channel; they are to be taken as the approximate centre of each line of sight (the real views have a finite width and, for the top-down ones, a small toroidal spread), and the top-down channels (1, 11-18) all share one vertical line at R = 0.822 m. Channel 1 (`D_alpha`, top-down) is the best ELM monitor. Channels marked
 'Not Installed' are not saved (listed in `channels_not_installed`). Files built before this layout hold the DSS
 directly in `spectrometer_visible/system_<N>`; the readers handle both (`shotdb.dss_root`).
 
@@ -128,10 +128,9 @@ against an independent measurement.
 
 
 ### Langmuir probes (`langmuir_probes/`)
-Same layout in L-mode and ELMy H-mode: `time`, `embedded` (the probes that are not on a target; no current), `inner_target`
+Same layout in L-mode and ELMy H-mode (H-mode fit data on the 5 ms grid): `time`, `embedded` (the probes that are not on a target; no current), `inner_target`
 (probes 136-190) and `outer_target` (probes 1-42). Each has `probes`, `position/{r,z}` and the sweep-fit quantities
-(probe, t). Only the two target groups have `ion_saturation_current` [A] (t,) = 2 pi integral of R j_i_saturation ds along the
+(probe, t). L-mode: the two target groups also have `ion_saturation_current` [A] (t,) = 2 pi integral of R j_i_saturation ds along the
 probes (toroidal symmetry assumed) over the strike-point leg: from the nearest local extremum of rho below the strike point
-(rho = 1) to the nearest above; NaN at times without exactly one strike point. It is computed on the native samples and then
-given the time vector of the group: native 10 ms in L-mode, interpolated on the 5 ms slow grid in H-mode. In H-mode the
-targets also have `fast/{time, ion_saturation_current}` on the 0.2 ms grid (from the 1 ms samples).
+(rho = 1) to the nearest above; NaN at times without exactly one strike point (native 10 ms samples). H-mode: no slow current;
+the targets have only `fast/{time, ion_saturation_current}` on the 0.2 ms grid (same definition, from the 1 ms samples).

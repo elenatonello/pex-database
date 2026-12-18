@@ -3,7 +3,7 @@
 
   Figure 1 (plasma):    Thomson, CXRS, Langmuir probes, FIR chords,
                         IR cameras VIR and HIR
-  Figure 2 (radiation): bolometer lines of sight, MANTIS field of view, DSS lines of sight,
+  Figure 2 (radiation): bolometer lines of sight, MANTIS field of view, DSS and photodiode (PD) lines of sight,
                         pressure gauge ports, gas valve
 
 A diagnostic missing in a shot is listed under its panel.
@@ -24,7 +24,7 @@ from pexdb.plotting import diag_plots as dp
 SETS = {
     "plasma": ["Thomson", "CXRS", "Langmuir probes", "FIR chords",
                "IR HIR", "IR VIR"],
-    "radiation": ["bolometer LOS", "MANTIS FOV", "DSS LOS", "pressure gauge ports", "gas valve"],
+    "radiation": ["bolometer LOS", "MANTIS FOV", "DSS LOS", "PD LOS", "pressure gauge ports", "gas valve"],
 }
 
 

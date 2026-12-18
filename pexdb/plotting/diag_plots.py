@@ -365,6 +365,29 @@ def _geometry_layers(s):
             return art
         return draw
 
+    def pd_los(**st):
+        """Lines of sight of the photodiodes (centre of each view; channels with the same line are drawn once)."""
+        def draw(ax, c):
+            seen, art = [], None
+            if s.diagnostics.get("spectrometer_visible", False):
+                with h5py.File(s.path, "r") as f:
+                    g = f["spectrometer_visible/photodiode"] if "spectrometer_visible/photodiode" in f else {}
+                    systems = sorted((k for k in g if k.startswith("system_") and g[k].attrs.get("available", 1)),
+                                     key=lambda k: int(k[7:]))
+                for k in systems:
+                    p = f"spectrometer_visible/photodiode/{k}/line_of_sight"
+                    if not s.has(p + "/first_point/r"):
+                        continue
+                    seg_ = _segments(s, p)
+                    if any(np.array_equal(seg_, o) for o in seen):
+                        continue
+                    seen.append(seg_)
+                    art = ax.add_collection(LineCollection(seg_, colors=c, **st))
+            if art is None:
+                raise Unavailable("no photodiode line of sight")
+            return art
+        return draw
+
     def line(base, **st):
         return lambda ax, c: ax.plot(*_rz(s, base), color=c, **st)[0]
 
@@ -436,6 +459,7 @@ def _geometry_layers(s):
         ("bolometer LOS", "bolometer", "tab:blue",
          seg("bolometer/line_of_sight", lw=0.3, alpha=0.5)),
         ("DSS LOS", "spectrometer_visible", "tab:orange", dss_los(lw=0.8)),
+        ("PD LOS", "spectrometer_visible", "tab:purple", pd_los(lw=1.0)),
         # the probes are split in three groups: embedded (not on a target), inner_target, outer_target
         ("Langmuir probes", "langmuir_probes", "tab:pink",
          lambda ax, c: [pts(f"langmuir_probes/{g}/position", marker="o", ms=3, zorder=4)(ax, c)
@@ -477,7 +501,7 @@ def plot_geometry(shots, t=1.0, with_equilibrium=True, layers=None):
     boxes have the same size whatever is drawn.
 
     layers: draw only these entries (None = all), by label: 'Thomson', 'CXRS',
-    'FIR chords', 'bolometer LOS', 'DSS LOS', 'Langmuir probes',
+    'FIR chords', 'bolometer LOS', 'DSS LOS', 'PD LOS', 'Langmuir probes',
     'pressure gauge ports', 'IR HIR', 'IR VIR', 'gas valve', 'MANTIS FOV'."""
     if layers is not None:
         known = [l[0] for l in _geometry_layers(shots[0])]

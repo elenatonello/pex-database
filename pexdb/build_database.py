@@ -811,10 +811,10 @@ def d_lp(m):
     (probe, t) arrays on the group's `time`:
       default mode (L-mode): the native samples between T_START and T_END, not resampled;
       ELM mode: linearly interpolated on the slow grid (5 ms), the same time vector as the other slow data.
-    The two target groups also hold `ion_saturation_current` [A] (t,), the total current to the target (strike-point
-    window, see lp_target_current): computed on the native 10 ms samples, then taken to `time` like the rest.
-    ELM mode only: `<target>/fast/{time, ion_saturation_current}`, the same quantity from the 1 ms ion saturation
-    current density (Jsat2) interpolated on the fast grid (0.2 ms)."""
+    The target groups also hold the total current to the target (strike-point window, see lp_target_current):
+      default mode (L-mode): `ion_saturation_current` [A] (t,), computed on the native 10 ms samples;
+      ELM mode: only `<target>/fast/{time, ion_saturation_current}`, from the 1 ms ion saturation current density
+      (Jsat2) interpolated on the fast grid (0.2 ms); there is no slow current in H-mode."""
     L = get(m, "LPdata")
     probes = np.asarray(get(L, "probes")).astype(int)
     fit = get(L, "FourParamsFit")
@@ -855,9 +855,10 @@ def d_lp(m):
         args = (pos[sel, 0], pos[sel, 1], probes[sel])
         cur = lp_target_current(*args, sat(np.asarray(fit.Jsat, float)[sel], np.asarray(L.ang, float)[sel]),
                                 np.asarray(L.rho_psi, float)[sel])[0]
-        d["ion_saturation_current"] = to_time(cur)[0]
-        d["ion_saturation_current_units"] = "A"
-        d["ion_saturation_current_description"] = ION_CURRENT_DESCRIPTION
+        if not elm:      # in H-mode only the fast trace is stored: the 10 ms fit current has no ELM meaning
+            d["ion_saturation_current"] = to_time(cur)[0]
+            d["ion_saturation_current_units"] = "A"
+            d["ion_saturation_current_description"] = ION_CURRENT_DESCRIPTION
         if elm and hasattr(L, "Jsat2") and hasattr(L, "time2"):
             t1 = np.asarray(L.time2, float).ravel()
             cur1 = lp_target_current(*args, sat(np.asarray(L.Jsat2, float)[sel], np.asarray(L.ang2, float)[sel]),
@@ -1917,6 +1918,21 @@ def d_dss(m):
 
 PD_NOT_INSTALLED = "not installed"
 
+# Photodiode lines of sight in the poloidal plane, (R, Z) [m]: first_point at the port, second_point on the wall (as
+# DSS). Read off the PD layout sketch (pixels scaled on the vessel contour, about 1 cm): the lateral views
+# (PD2, 3, 4, 7, 8) cross at the port, R = 1.217 m; the top-down views (PD1, PD11-18) are drawn as one vertical
+# line, R = 0.822 m, from above the vessel to the lower wall (the small toroidal spread of the real views is not
+# in the sketch). Channels 5, 6 (lower fan) are not installed.
+def _pd_los(r1, z1, r2, z2):
+    return {"first_point": {"r": np.array([r1]), "z": np.array([z1])},     # (1,) arrays: datasets, like the DSS
+            "second_point": {"r": np.array([r2]), "z": np.array([z2])}}
+
+
+PD_LOS = {i: _pd_los(0.822, 0.84, 0.822, -0.77) for i in (1, 11, 12, 13, 14, 15, 16, 17, 18)}
+PD_LOS.update({n: _pd_los(1.217, zp, 0.600, zw)
+               for n, zp, zw in ((2, 0.538, 0.388), (3, 0.538, 0.538), (4, 0.538, 0.684),
+                                 (7, 0.083, 0.083), (8, -0.366, -0.516))})
+
 
 def pd_line_name(atom, wl):
     """Photodiode filter -> spectral-line group name: ('C-III', 465.1) -> 'CIII_465p1nm'; D at 656.3 nm -> 'D_alpha'."""
@@ -1935,7 +1951,8 @@ def d_pd(m):
     One system per installed photodiode (channels whose line of sight is 'Not Installed' are not saved).
     `photon_count` is in photon/s (units of the source) and is a bin average of the 200 kHz signal (no aliasing),
     on the fast grid; `photon_count_max` is the maximum of the native samples in each bin (the ELM spike);
-    `elm_average/` = ELM-synchronised average of the native signal. The line of sight is only a text label (no R, Z available). Arrays are (t,)."""
+    `elm_average/` = ELM-synchronised average of the native signal. `line_of_sight` holds the text `description` and, for the channels in PD_LOS, the poloidal
+    `first_point` (port) and `second_point` (wall) {r, z} [m], (1,) arrays, read off the layout sketch. Arrays are (t,)."""
     P = get(m, "PDdata")
     t = np.asarray(get(P, "t"), float).ravel()
     names = [n for n in P._fieldnames if re.fullmatch(r"pd\d+", n)]
@@ -1967,7 +1984,7 @@ def d_pd(m):
                 "species": str(atom[i - 1]).strip(), "wavelength": float(wl[i - 1]), "wavelength_units": "nm"}
         out[f"system_{i}"] = {
             "time": T_FRAMES,
-            "line_of_sight": {"description": str(los[i - 1]).strip()},
+            "line_of_sight": {"description": str(los[i - 1]).strip(), **PD_LOS.get(i, {})},
             "spectral_line": {pd_line_name(atom[i - 1], wl[i - 1]): line}}
         blk = elm_block(t[keep], {"photon_count": y[keep]}, {"photon_count": unit})
         if blk is not None:
