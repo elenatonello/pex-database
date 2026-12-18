@@ -100,6 +100,19 @@ def profiles_ne_te_ti(shots, times=(0.8, 1.0, 1.2), x="rho", quantities=("ne", "
 # ---------------------------------------------------------------------------
 # Langmuir probes at the targets
 # ---------------------------------------------------------------------------
+def despike_slots(y, sample, factor=3.0, floor=15.0, half=2):
+    """despike() for the L-mode layout, where the rows are (sample slot, probe): the neighbours of a probe are the
+    adjacent probes of the same slot, so each slot (rows with the same `sample` number) is despiked on its own.
+    sample=None (ELM mode: rows are the probes) is the plain despike."""
+    if sample is None:
+        return despike(y, factor, floor, half)
+    y = y.copy()
+    for k in np.unique(sample):
+        m = sample == k
+        y[m] = despike(y[m], factor, floor, half)
+    return y
+
+
 def despike(y, factor=3.0, floor=15.0, half=2):
     """NaN out spikes in y (probe, t): a point is a spike if it exceeds both
     `floor` and `factor` x the median of its neighbours (+-`half` probes in
@@ -158,7 +171,7 @@ def lp_target_profiles(shots, times=(0.8, 1.0, 1.2), target="outer",
                     ne = s[base + "n_e"]
                     y[(ne < low_ne) & (y > 0)] *= low_ne_factor
                 if spike_factor is not None:
-                    y = despike(y, spike_factor, spike_floor)
+                    y = despike_slots(y, s[base + "sample"] if s.has(base + "sample") else None, spike_factor, spike_floor)
                 if te_range[0] is not None:
                     y[y < te_range[0]] = np.nan
                 if te_range[1] is not None:
@@ -846,8 +859,8 @@ def ir_qperp_profiles(shots, times=(0.8, 1.0, 1.2), targets=("HIR", "VIR"), colo
 
 
 def lp_vs_ir_qperp(shot, times=(0.7, 0.8, 0.9), ir_window=0.005, targets=("inner", "outer")):
-    """q_perp [MW/m^2] from the Langmuir probes (`power_flux_perpendicular` = gamma*Te*jsat*|sin(angle)|, native 10 ms
-    samples, nearest sample to each time) and from the IR cameras (median and 16-84 % range over
+    """q_perp [MW/m^2] from the Langmuir probes (`power_flux_perpendicular` = gamma*Te*jsat*|sin(angle)|, the native
+    10 ms samples of the frame nearest to each time: all of them in L-mode) and from the IR cameras (median and 16-84 % range over
     +-`ir_window` [s] around the same sample time, which smooths the ELMs), against distance to the
     separatrix at the midplane [mm]. One row per target, one column per time."""
     cams = {"inner": "HIR", "outer": "VIR"}
@@ -1015,9 +1028,10 @@ def lp_jsat_interelm_average(shot, t_range=(0.9, 1.0), targets=("outer", "inner"
     """Statistical average of the Langmuir-probe ion saturation current density profile [kA/m^2] over `t_range`
     against the distance to the separatrix at the midplane [mm], one panel per target.
     The probe profiles are the 10 ms sweep fits (`langmuir_probes/<target>_target/j_i_saturation`, on the group's time:
-    the native samples in L-mode, the 5 ms grid interpolated from them in ELM mode). They are inter-ELM data and
-    have no ELM resolution, so there is no ELM curve: the line is the mean over the frames in `t_range` (each
-    interpolated on a common grid of dsep, step `dx` [mm]), light band +-1 sigma, dark band s.e.m.
+    all the native samples of each frame in L-mode, the 5 ms grid interpolated from them in ELM mode). They are
+    inter-ELM data and have no ELM resolution, so there is no ELM curve: the line is the mean over the profiles in
+    `t_range` (one per native sample in L-mode, each interpolated on a common grid of dsep, step `dx` [mm]), light
+    band +-1 sigma, dark band s.e.m.
     perp=True: j_i_saturation, the current density projected on the target (j_i_parallel x |sin(b_field_angle)|, as in
     power_flux_perpendicular). perp=False: j_i_parallel, along B."""
     from pexdb.ciii_front import _native
@@ -1040,20 +1054,26 @@ def lp_jsat_interelm_average(shot, t_range=(0.9, 1.0), targets=("outer", "inner"
         frames = np.flatnonzero(win)
         if frames.size < 3:
             raise Unavailable(f"shot {shot.shot}: fewer than 3 probe frames in {t_range}")
+        smp = np.asarray(shot[base + "sample"]) if shot.has(base + "sample") else np.zeros(x.shape[0], int)
         grid = np.arange(np.floor(np.nanmin(x[:, win])), np.nanmax(x[:, win]), dx)
-        Q = np.full((frames.size, grid.size), np.nan)
-        for n, f in enumerate(frames):
-            ok = np.isfinite(x[:, f]) & np.isfinite(J[:, f])
-            o = np.argsort(x[ok, f])
-            if ok.sum() > 2:
-                Q[n] = np.interp(grid, x[ok, f][o], J[ok, f][o], left=np.nan, right=np.nan)
+        profiles = []                                  # one profile per (frame, sample slot): the rows of a slot are the probes
+        for f in frames:
+            for k in np.unique(smp):
+                r = smp == k
+                ok = np.isfinite(x[r, f]) & np.isfinite(J[r, f])
+                if ok.sum() > 2:
+                    o = np.argsort(x[r, f][ok])
+                    profiles.append(np.interp(grid, x[r, f][ok][o], J[r, f][ok][o], left=np.nan, right=np.nan))
+        if not profiles:
+            raise Unavailable(f"shot {shot.shot}: no probe profile in {t_range}")
+        Q = np.array(profiles)
         n = np.sum(np.isfinite(Q), axis=0)
         mean, std = np.nanmean(Q, axis=0), np.nanstd(Q, axis=0)
         sem = std / np.sqrt(np.maximum(n, 1))
-        good = n >= min(10, frames.size)
+        good = n >= min(10, Q.shape[0])
         ax.fill_between(grid[good], (mean - std)[good], (mean + std)[good], color="C0", alpha=0.15, lw=0)
         ax.fill_between(grid[good], (mean - sem)[good], (mean + sem)[good], color="C0", alpha=0.35, lw=0)
-        ax.plot(grid[good], mean[good], "-", color="C0", lw=1.5, label=f"{frames.size} frames")
+        ax.plot(grid[good], mean[good], "-", color="C0", lw=1.5, label=f"{Q.shape[0]} profiles")
         ax.grid(alpha=0.3)
         ax.set_xlabel(r"$R-R_{sep}$ midplane [mm]")
         ax.set_title(f"{tg} target", fontsize=9)

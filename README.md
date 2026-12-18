@@ -131,9 +131,15 @@ against an independent measurement.
 
 
 ### Langmuir probes (`langmuir_probes/`)
-Same layout in L-mode and ELMy H-mode (H-mode fit data on the 5 ms grid): `time`, `embedded` (the probes that are not on a target; no current), `inner_target`
+Same layout in L-mode and ELMy H-mode (H-mode: fit data interpolated on the 5 ms grid, arrays (probe, t); L-mode: see below): `time`, `embedded` (the probes that are not on a target; no current), `inner_target`
 (probes 136-190) and `outer_target` (probes 1-42). Each has `probes`, `position/{r,z}` and the sweep-fit quantities
 (probe, t). L-mode: the two target groups also have `ion_saturation_current` [A] (t,) = 2 pi integral of R j_i_saturation ds along the
 probes (toroidal symmetry assumed) over the strike-point leg: from the nearest local extremum of rho below the strike point
-(rho = 1) to the nearest above; NaN at times without exactly one strike point (native 10 ms samples). H-mode: no slow current;
+(rho = 1) to the nearest above; NaN at times without exactly one strike point (computed on the native 10 ms samples). H-mode: no slow current;
 the targets have only `fast/{time, ion_saturation_current}` on the 0.2 ms grid (same definition, from the 1 ms samples).
+L-mode layout (`time` = the 40 frames, as every other group): no sample is averaged or dropped. Each 25 ms frame keeps all the native 10 ms
+fits of its bin (K = 3 at most), so the quantities are `(K * n_probes, 40)` with the rows sample-major (row = k * n_probes + probe index).
+`probes`, `sample` (k) and `position/{r,z}` give the probe, the sample number and the position of every row, and
+`langmuir_probes/time_sample` (K, 40) the native time of each sample (NaN where a bin holds fewer than K, the rows are then NaN).
+The target `ion_saturation_current` is `(K, 40)` with the same `time_sample`. The bins are bounded by the midpoints between the frames (and
+by 0.6 and 1.6 s), so each native sample is in exactly one. Profiles are scatter plots of the rows; a plain time average needs a nanmean over k.

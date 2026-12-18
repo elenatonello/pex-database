@@ -14,8 +14,9 @@ The method used is stored in the `time_resampling` attribute of each group.
 Top-level groups are named after the IMAS IDS they correspond to (see IDS_MAP);
 the original TCV name is kept in each group's `tcv_name` attribute.
 
-Langmuir probes are NOT resampled: all native samples in [T_START, T_END] are
-kept on their own time vector (see crop()).
+Langmuir probes (10 ms sweep fits) follow the same time vector as everything else: in the 40-frame base each
+frame keeps ALL the native samples of its bin, as a flat list of (sample, probe) rows on the first axis (see
+bin_samples() and d_lp); in ELM mode they are interpolated on the slow grid.
 
 Missing diagnostics: every diagnostic is a top-level HDF5 group carrying an
 attribute `available` (1/0). If the source is absent, flagged unavailable,
@@ -309,14 +310,22 @@ def interpolate(arr, t, axis):
     return np.moveaxis(out, 0, axis)
 
 
-def crop(arr, t, axis, eps=1e-6):
-    """Keep the native samples with T_START <= t <= T_END (no averaging).
-    Returns (cropped array, cropped time)."""
-    arr, t = np.asarray(arr, dtype=float), np.asarray(t, dtype=float).ravel()
-    k = (t >= T_START - eps) & (t <= T_END + eps)
-    if not k.any():
+def bin_samples(t):
+    """Native samples of the time vector `t` in contiguous bins, one per frame of the active grid (bounds: the midpoints
+    between the frames, and T_START / T_END at the ends, so the bins tile the window and every sample is in exactly
+    one). Returns the index array (K, N_FRAMES) of the samples in each bin, K = the largest count, -1 where a bin
+    holds fewer samples. Nothing is averaged: the samples of each frame are all kept."""
+    t = np.asarray(t, dtype=float).ravel()
+    edges = np.concatenate([[T_START], 0.5 * (T_FRAMES[1:] + T_FRAMES[:-1]), [T_END]])
+    bins = [np.flatnonzero((t >= edges[i]) & ((t < edges[i + 1]) if i < N_FRAMES - 1 else (t <= edges[i + 1])))
+            for i in range(N_FRAMES)]
+    k = max(len(b) for b in bins)
+    if k == 0:
         raise Missing("no samples in the time window")
-    return np.take(arr, np.flatnonzero(k), axis=axis), t[k]
+    take = np.full((k, N_FRAMES), -1, dtype=int)
+    for i, b in enumerate(bins):
+        take[:len(b), i] = b
+    return take
 
 
 def time_for(obj, n, names):
@@ -815,10 +824,15 @@ def d_lp(m):
     embedded = the probes that are NOT on a target (no ion current); inner_target / outer_target = the target probes.
     All the sweep-fit quantities (FourParamsFit, 10 ms native; they are inter-ELM data, there is no ELM resolution) are
     (probe, t) arrays on the group's `time`:
-      default mode (L-mode): the native samples between T_START and T_END, not resampled;
+      default mode (L-mode): ALL the native samples of each 25 ms frame bin, nothing averaged: the first axis is the
+        flat list of (sample, probe) rows (K samples per bin x probes, sample-major: row = k * n_probes + probe), the
+        second the frames, so (K * n_probes, 40); `probes`, `sample` and `position/{r,z}` give the probe, the sample
+        number and the position of every row, and `langmuir_probes/time_sample` (K, 40) the native time of each
+        sample (NaN where a bin holds fewer than K);
       ELM mode: linearly interpolated on the slow grid (5 ms), the same time vector as the other slow data.
     The target groups also hold the total current to the target (strike-point window, see lp_target_current):
-      default mode (L-mode): `ion_saturation_current` [A] (t,), computed on the native 10 ms samples;
+      default mode (L-mode): `ion_saturation_current` [A] (K, 40), computed on the native 10 ms samples, one per
+      sample of each frame bin (times: `langmuir_probes/time_sample`);
       ELM mode: only `<target>/fast/{time, ion_saturation_current}`, from the 1 ms ion saturation current density
       (Jsat2) interpolated on the fast grid (0.2 ms); there is no slow current in H-mode."""
     L = get(m, "LPdata")
@@ -828,27 +842,35 @@ def d_lp(m):
     elm = MODE == "elm"
     t_nat = np.asarray(L.time, float).ravel()
 
+    take = None if elm else bin_samples(t_nat)                  # (K, frames) native sample of each slot of each bin, -1 = none
+    n_slots = 1 if elm else take.shape[0]
+
     def to_time(arr):
-        """(..., t_native) array on the 10 ms samples -> the output time vector of the group."""
+        """(n, t_native) array on the 10 ms samples -> the output time vector of the group: ELM mode, interpolated on
+        the slow grid (n, frames); L-mode, every sample of each frame bin, (K * n, frames), sample-major."""
         arr = np.atleast_2d(np.asarray(arr, float))
         if elm:
             with on_grid("slow"):
                 return interpolate(arr, t_nat, 1)
-        return crop(arr, t_nat, 1)[0]
+        g = np.where(take[None] >= 0, arr[:, np.clip(take, 0, None)], np.nan)      # (n, K, frames)
+        return np.moveaxis(g, 1, 0).reshape(take.shape[0] * arr.shape[0], -1)
 
-    if elm:
-        with on_grid("slow"):
-            t_out = np.array(T_FRAMES)
-    else:
-        t_out = crop(t_nat, t_nat, 0)[1]
+    def per_row(x):
+        """Per-probe array (n, ...) -> per-row array, repeated for each sample slot (L-mode; unchanged in ELM mode)."""
+        return x if elm else np.tile(x, (n_slots,) + (1,) * (np.ndim(x) - 1))
+
+    with on_grid("slow") if elm else on_grid("fast"):
+        t_out = np.array(T_FRAMES)
     sat = lambda jpar, ang: jpar * np.abs(np.sin(np.deg2rad(ang)))      # projection on the target surface
 
     def subset(sel, target):
         """j_i_parallel = ion saturation current density along B (the quantity fitted); j_i_saturation =
         its projection on the target surface, j_i_parallel * |sin(b_field_angle)| (angle in degrees: the
         same factor as in power_flux_perpendicular = gamma * T_e * j_i_saturation)."""
-        d = {"probes": probes[sel],
-             "position": {"r": pos[sel, 0], "z": pos[sel, 1]}}
+        d = {"probes": per_row(probes[sel]),
+             "position": {"r": per_row(pos[sel, 0]), "z": per_row(pos[sel, 1])}}
+        if not elm:
+            d["sample"] = np.repeat(np.arange(n_slots), int(np.sum(sel)))       # sample slot of each row in its frame bin
         for out_n, arr in [("b_field_angle", L.ang),
                            ("distance_separatrix_midplane", L.dsep_mid),
                            ("t_e", fit.Te), ("n_e", fit.dens),
@@ -862,7 +884,7 @@ def d_lp(m):
         cur = lp_target_current(*args, sat(np.asarray(fit.Jsat, float)[sel], np.asarray(L.ang, float)[sel]),
                                 np.asarray(L.rho_psi, float)[sel])[0]
         if not elm:      # in H-mode only the fast trace is stored: the 10 ms fit current has no ELM meaning
-            d["ion_saturation_current"] = to_time(cur)[0]
+            d["ion_saturation_current"] = to_time(cur)                      # (K, frames) in L-mode
             d["ion_saturation_current_units"] = "A"
             d["ion_saturation_current_description"] = ION_CURRENT_DESCRIPTION
         if elm and hasattr(L, "Jsat2") and hasattr(L, "time2"):
@@ -878,12 +900,20 @@ def d_lp(m):
 
     is_in = (probes >= LP_INNER[0]) & (probes <= LP_INNER[1])
     is_out = (probes >= LP_OUTER[0]) & (probes <= LP_OUTER[1])
-    return {"time": t_out,
-            "time_resampling": ("linear interpolation of the native 10 ms samples on the slow grid" if elm
-                                else "none (native samples)"),
-            "embedded": subset(~(is_in | is_out), False),
-            "inner_target": subset(is_in, True),
-            "outer_target": subset(is_out, True)}
+    out = {"time": t_out,
+           "time_resampling": ("linear interpolation of the native 10 ms samples on the slow grid" if elm
+                               else "none: all the native 10 ms samples of each frame bin are kept (no average)"),
+           "embedded": subset(~(is_in | is_out), False),
+           "inner_target": subset(is_in, True),
+           "outer_target": subset(is_out, True)}
+    if not elm:
+        out["time_sample"] = np.where(take >= 0, t_nat[np.clip(take, 0, None)], np.nan)     # (K, frames) native time of each sample
+        out["time_sample_units"] = "s"
+        out["layout"] = ("L-mode: each frame keeps all the native samples of its bin. Arrays are (K * n_probes, frames), "
+                         "sample-major (row = k * n_probes + probe index in `probes`): `probes`, `sample` (k) and "
+                         "`position` tag every row; the time of row r in frame i is time_sample[sample[r], i] "
+                         "(NaN = no sample). Target ion_saturation_current is (K, frames).")
+    return out
 
 
 # Port each IR camera looks through: which poloidal axis the port *thickness* runs along.
