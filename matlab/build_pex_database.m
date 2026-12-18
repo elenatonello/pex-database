@@ -24,6 +24,8 @@ function failed = build_pex_database(shots, outDir, varargin)
 %                         the database defaults apply and dW_MHD/dt is fetched over [0.6 1.2]
 %     'MhdStep'   2e-4    time step of dW_MHD/dt [s] (the LIUQE step we can afford; the database stores it
 %                         interpolated, with its native step in heating/step_power_mhd)
+%     'MhdRefresh' false  the LIUQE result is kept in <outDir>/MHD_<shot>.mat and read from there next time (if it
+%                         covers the window with the same step); true = run LIUQE again and replace the file
 %
 %   dW_MHD/dt (LIUQE, slow) is only fetched for ELMy H-mode shots: the shot is first fetched without
 %   it, build_database.py --detect decides (from the divertor signals) whether it is ELMy, and only
@@ -44,6 +46,7 @@ addParameter(p, 'Elm', false);
 addParameter(p, 'Args', '');
 addParameter(p, 'Window', []);
 addParameter(p, 'MhdStep', 2e-4);
+addParameter(p, 'MhdRefresh', false);
 parse(p, varargin{:});
 o = p.Results;
 
@@ -85,7 +88,7 @@ for shot = shots(:)'
             win = o.Window;
             if isempty(win), win = [0.6 1.2]; end
             fprintf('[%d] ELMy: LIUQE dW_MHD/dt on %g-%g s, step %g s...\n', shot, win(1), win(2), o.MhdStep);
-            M = fetch_mhd_energy(shot, win, o.MhdStep);
+            M = fetch_mhd_energy(shot, win, o.MhdStep, outDir, o.MhdRefresh);   % MHD_<shot>.mat in outDir: LIUQE only once
             if ~isempty(M)
                 save(tmpMhd, '-struct', 'M', '-v7');
                 mhdArg = [' --mhd="' tmpMhd '"'];

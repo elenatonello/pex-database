@@ -32,7 +32,7 @@ end
 
 heating  = gdat(shot,'powers');
 if dtMhd > 0
-    M = fetch_mhd_energy(shot, window, dtMhd);
+    M = fetch_mhd_energy(shot, window, dtMhd, outDir);      % MHD_<shot>.mat in outDir (read if it exists)
     if ~isempty(M)
         heating.t_dMHD = M.t_dMHD;
         heating.dEMHD  = M.dEMHD;
