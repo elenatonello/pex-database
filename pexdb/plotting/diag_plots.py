@@ -31,6 +31,25 @@ from pexdb.shotdb import Unavailable, dss_root
 # ---------------------------------------------------------------------------
 # Thomson scattering + CXRS profiles
 # ---------------------------------------------------------------------------
+def _cxrs_systems(s):
+    """Paths (charge_exchange/system_<N>/) of the available CXRS systems of the shot, in numeric order."""
+    if not s.diagnostics.get("charge_exchange", False):
+        raise Unavailable(f"shot {s.shot}: CXRS not available")
+    with h5py.File(s.path, "r") as f:
+        systems = sorted((k for k in f["charge_exchange"] if k.startswith("system_")
+                          and f["charge_exchange"][k].attrs.get("available", 1) and "rho" in f["charge_exchange"][k]),
+                         key=lambda k: int(k[7:]))
+    if not systems:
+        raise Unavailable(f"shot {s.shot}: no CXRS system available")
+    return [f"charge_exchange/{k}/" for k in systems]
+
+
+def _cxrs_rz(s):
+    """(R, Z) of the measurement points of all the CXRS systems together."""
+    b = _cxrs_systems(s)
+    return np.concatenate([s[q + "r"] for q in b]), np.concatenate([s[q + "z"] for q in b])
+
+
 def profiles_ne_te_ti(shots, times=(0.8, 1.0, 1.2), x="rho", quantities=("ne", "te", "ti"),
                       xrange=None, color_by="auto", **kw):
     """ne, Te (Thomson) and Ti (CXRS) profiles, one column per time.
@@ -61,10 +80,11 @@ def profiles_ne_te_ti(shots, times=(0.8, 1.0, 1.2), x="rho", quantities=("ne", "
             return xv, inside(xv, s[y]), inside(xv, s[err])
         return g
 
-    def cx(s):
-        xv = s["charge_exchange/rho"].T
-        return xv, inside(xv, s["charge_exchange/t_i/data"].T), \
-               inside(xv, s["charge_exchange/t_i/error"].T)
+    def cx(s):                                          # all the systems on the same axes
+        b = _cxrs_systems(s)
+        xv = np.concatenate([s[q + "rho"] for q in b]).T
+        return xv, inside(xv, np.concatenate([s[q + "t_i/data"] for q in b]).T), \
+               inside(xv, np.concatenate([s[q + "t_i/error"] for q in b]).T), s.time_of(b[0] + "rho")
 
     avail = {"ne": {"label": r"$n_e$ [$10^{19}$ m$^{-3}$]",
                     "get": ts("thomson_scattering/n_e/data", "thomson_scattering/n_e/error"), "scale": 1e-19},
@@ -290,8 +310,8 @@ def plot_geometry(shots, layers=GEOMETRY_LAYERS, with_equilibrium=True, t=1.0):
                    "tab:blue", "o", 8)
         if "ts" in layers and s.has("thomson_scattering/r"):
             points("TS", s["thomson_scattering/r"], s["thomson_scattering/z"], "tab:pink", "|", 20)
-        if "cxrs" in layers and s.has("charge_exchange/r"):
-            points("CXRS", s["charge_exchange/r"], s["charge_exchange/z"], "tab:olive", "x", 25)
+        if "cxrs" in layers and s.diagnostics.get("charge_exchange", False):
+            points("CXRS", *_cxrs_rz(s), "tab:olive", "x", 25)
         ax.set_title(s.label, fontsize=9)
         ax.set_xlabel("R [m]")
         ax.set_ylabel("Z [m]")
@@ -466,7 +486,7 @@ def _geometry_layers(s):
 
     return [
         ("Thomson", "thomson_scattering", "tab:red", pts("thomson_scattering", marker=".", ms=4)),
-        ("CXRS", "charge_exchange", "tab:orange", pts("charge_exchange", marker="x", ms=5)),
+        ("CXRS", "charge_exchange", "tab:orange", lambda ax, c: ax.plot(*_cxrs_rz(s), ls="none", color=c, marker="x", ms=5)[0]),
         ("FIR chords", "interferometer", "tab:green",
          seg("interferometer/line_of_sight", lw=1.2)),
         ("bolometer LOS", "bolometer", "tab:blue",

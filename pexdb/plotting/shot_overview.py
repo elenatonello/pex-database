@@ -81,12 +81,17 @@ def shot_page(shot, times=(0.8, 1.1, 1.4), figsize=(13, 9)):
     # profiles at the chosen times
     prof = [("thomson_scattering/rho", "thomson_scattering/n_e/data", 1e-19, r"$n_e$ [$10^{19}$ m$^{-3}$]", False),
             ("thomson_scattering/rho", "thomson_scattering/t_e/data", 1, r"$T_e$ [eV]", False),
-            ("charge_exchange/rho", "charge_exchange/t_i/data", 1, r"$T_i$ [eV]", True)]
+            ("cxrs", "t_i", 1, r"$T_i$ [eV]", True)]
     cols = plt.cm.viridis(np.linspace(0.1, 0.9, len(times)))
     for i, (xp, yp, sc, lab, transp) in enumerate(prof):
         ax = fig.add_subplot(gs[i * 8 // 3:(i + 1) * 8 // 3, 2:])
         try:
-            x, y = shot[xp], shot[yp]
+            if xp == "cxrs":                                  # all the CXRS systems together
+                b = dp._cxrs_systems(shot)
+                x = np.concatenate([shot[q + "rho"] for q in b])
+                y = np.concatenate([shot[q + "t_i/data"] for q in b])
+            else:
+                x, y = shot[xp], shot[yp]
             if transp:
                 x, y = x.T, y.T
             for tt, col in zip(times, cols):
