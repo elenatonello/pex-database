@@ -867,40 +867,45 @@ def lp_vs_ir_qperp(shot, times=(0.7, 0.8, 0.9), ir_window=0.005, targets=("inner
     return fig, axes
 
 
-def ir_qperp_interelm(shots, times=(0.7, 0.8, 0.9), window=0.015, excl=(0.001, 0.003),
-                      targets=("HIR", "VIR"), compare_all=True):
+def ir_qperp_interelm(shots, times=(0.7, 0.8, 0.9), window=0.015, targets=("HIR", "VIR"), compare_all=True):
     """Inter-ELM q_perp [MW/m^2] profiles from the IR cameras vs distance to the separatrix at the
     midplane [mm]; rows = target, columns = time, shots overlaid.
-    Frames within [t_elm - excl[0], t_elm + excl[1]] of any ELM (`shot.elm_times`) are removed; the
-    profile is the median (line) and 16-84 % range (band) of the remaining frames within
-    +-`window` [s] of each time. compare_all: dashed line = median of all frames in the window
-    (ELMs included). The IR ELM spike lasts ~1 ms and peaks ~1 ms after the stored ELM time."""
+    The profile is the median (line) and 16-84 % range (band) of the native profiles of
+    `camera_ir/<camera>/elm_analysis/inter_elm` with `time` within +-`window` [s] of each time (a column with no such
+    sample stays empty). compare_all: dashed line = median of all the 5 ms frames in the window (ELMs included)."""
+    from pexdb.ciii_front import _native
     names = {"HIR": "inner target (HIR)", "VIR": "outer target (VIR)"}
     fig, axes = plt.subplots(len(targets), len(times), sharex=True, squeeze=False,
                              figsize=(3.6 * len(times) + 0.6, 2.8 * len(targets) + 0.6))
     for i, cam in enumerate(targets):
         for sh_i, s in enumerate(shots):
-            q = s[f"camera_ir/{IR_GROUP[cam]}/power_flux_perpendicular"] * IR_QPERP_SCALE
-            x = s[f"camera_ir/{IR_GROUP[cam]}/distance_separatrix_midplane"] * 1e3
-            t = s.t_of(f"camera_ir/{IR_GROUP[cam]}/power_flux_perpendicular")
-            te = np.asarray(s.elm_times, float)
-            dt = t[:, None] - te[None, :]                                   # time since each ELM
-            elm = (((dt >= -excl[0]) & (dt <= excl[1])).any(axis=1)) if te.size else np.zeros(t.size, bool)
+            s = _native(s)
+            base = f"camera_ir/{IR_GROUP[cam]}/"
+            ea = base + "elm_analysis/inter_elm/"
+            if not s.has(ea + "power_flux_perpendicular"):
+                pt._warn(s, f"{cam} inter-ELM", "no camera_ir elm_analysis (L-mode shot or file not rebuilt)")
+                continue
+            q = s[base + "power_flux_perpendicular"] * IR_QPERP_SCALE
+            x = s[base + "distance_separatrix_midplane"] * 1e3
+            t = s.t_of(base + "power_flux_perpendicular")
+            qi = np.asarray(s[ea + "power_flux_perpendicular"]) * IR_QPERP_SCALE
+            xi = np.asarray(s[ea + "distance_separatrix_midplane"]) * 1e3
+            ti = np.asarray(s[ea + "time"])
             for j, t0 in enumerate(times):
                 ax = axes[i, j]
-                w = abs(t - t0) <= window
-                keep = w & ~elm
+                keep = abs(ti - t0) <= window
                 if keep.sum() == 0:
                     continue
-                xm = np.nanmedian(x[:, keep], axis=1)
+                xm = np.nanmedian(xi[:, keep], axis=1)
                 o = np.argsort(xm)
-                lo, med, hi = np.nanpercentile(q[:, keep], [16, 50, 84], axis=1)
+                lo, med, hi = np.nanpercentile(qi[:, keep], [16, 50, 84], axis=1)
                 c = f"C{sh_i}"
                 ax.fill_between(xm[o], lo[o], hi[o], color=c, alpha=0.2, lw=0)
                 ax.plot(xm[o], med[o], "-", color=c, lw=1.3, label=f"#{s.shot} inter-ELM")
                 if compare_all:
-                    ax.plot(xm[o], np.nanmedian(q[:, w], axis=1)[o], "--", color=c, lw=0.8, alpha=0.7,
-                            label=f"#{s.shot} all frames")
+                    w = abs(t - t0) <= window
+                    ax.plot(np.nanmedian(x[:, w], axis=1)[o], np.nanmedian(q[:, w], axis=1)[o], "--", color=c,
+                            lw=0.8, alpha=0.7, label=f"#{s.shot} all frames")
                 ax.set_title(f"{cam}   t = {t0:.2f} s", fontsize=9)
         for j in range(len(times)):
             ax = axes[i, j]
@@ -911,60 +916,18 @@ def ir_qperp_interelm(shots, times=(0.7, 0.8, 0.9), window=0.015, excl=(0.001, 0
             if i == len(targets) - 1:
                 ax.set_xlabel(r"$R-R_{sep}$ midplane [mm]")
     axes[0, -1].legend(fontsize=7, frameon=False)
-    fig.suptitle(f"IR inter-ELM $q_\\perp$  (ELM masked -{excl[0]*1e3:g}/+{excl[1]*1e3:g} ms, "
-                 f"median of $\\pm${window*1e3:g} ms)", fontsize=10)
+    fig.suptitle(f"IR inter-ELM $q_\\perp$  (elm_analysis, median of $\\pm${window*1e3:g} ms)", fontsize=10)
     fig.tight_layout()
     return fig, axes
 
 
-def ir_power_proxy(s, cam="VIR"):
-    """(t, P): integral of the IR q_perp [MW/m^2] over the midplane-mapped distance [mm] in each frame
-    (not a real power: no R weighting / flux expansion). Used to detect the ELMs on the target.
-    Files with the fast IR power (`camera_ir/<camera>/fast/total_power`, 0.2 ms) return that instead (in W)."""
-    fast = f"camera_ir/{IR_GROUP[cam]}/fast/total_power"
-    if s.has(fast):
-        return s.time_of(fast), np.asarray(s[fast], float)
-    q = s[f"camera_ir/{IR_GROUP[cam]}/power_flux_perpendicular"] * IR_QPERP_SCALE
-    x = s[f"camera_ir/{IR_GROUP[cam]}/distance_separatrix_midplane"] * 1e3
-    t = s.t_of(f"camera_ir/{IR_GROUP[cam]}/power_flux_perpendicular")
-    P = np.full(t.size, np.nan)
-    for n in range(t.size):
-        ok = np.isfinite(q[:, n]) & np.isfinite(x[:, n])
-        if ok.sum() > 2:
-            o = np.argsort(x[ok, n])
-            P[n] = np.trapz(q[ok, n][o], x[ok, n][o])
-    return t, P
-
-
-def ir_elm_peaks(s, cam="VIR", factor=5.0, min_gap=0.003):
-    """ELM times [s] detected on the target itself: local maxima of the IR power proxy above `factor` x
-    its running median (baseline), at least `min_gap` [s] apart. The `elm_times` stored in the file
-    come from several diagnostics and include detections that do not show on the IR."""
-    from scipy.signal import find_peaks
-    from scipy.ndimage import median_filter
-    t, P = ir_power_proxy(s, cam)
-    P0 = np.nan_to_num(P)
-    base = median_filter(P0, size=max(3, int(0.03 / np.median(np.diff(t)))), mode="nearest")
-    pk, _ = find_peaks(P0, height=factor * np.maximum(base, 1.0),
-                       distance=max(1, int(min_gap / np.median(np.diff(t)))))
-    return t[pk]
-
-
-def ir_qperp_interelm_average(shots, t_range=(0.9, 1.0), cam="VIR", excl=(0.0005, 0.003),
-                              elm_window=(0.0003, 0.0007), dx=0.5, compare_all=True, elm_cam="VIR", ax=None):
-    """Statistical inter-ELM average of the IR q_perp profile [MW/m^2] of one camera over `t_range`.
-    ELMs are detected on the IR power of camera `elm_cam` (ir_elm_peaks). Frames within [t_peak - excl[0],
-    t_peak + excl[1]] are dropped; each remaining frame is interpolated on a common grid of the
-    distance to the separatrix at the midplane (step `dx` [mm]; the strike point moves with the
-    equilibrium), then the mean (line), standard deviation (light band) and standard error (dark band)
-    over frames are drawn. Dashed: mean over the ELM peak frames (t_peak -elm_window[0] ..
-    +elm_window[1]); dotted (compare_all): mean over all frames.
-    ELM-mode files built with the ELM layers have the profiles on the 5 ms grid and the flag
-    `camera_ir/<camera>/elm_affected` (an ELM overlaps the frame): inter-ELM = frames without the flag
-    (`excl`, `elm_window`, `elm_cam` are not used). The dashed line is the ELM-synchronised profile
-    (`elm_average`) in the bin 0-0.5 ms after the onset; if no 5 ms frame is free of ELMs (ELM period below about
-    10 ms) the solid line is the bin about 1 ms before the ELM onset instead. Both are plotted at the mean position of
-    each point over `t_range`. Older files: the 0.1 ms frames, as before."""
+def ir_qperp_interelm_average(shots, t_range=(0.9, 1.0), cam="VIR", dx=0.5, compare_all=True, ax=None):
+    """Statistical inter-ELM average of the IR q_perp profile [MW/m^2] of one camera over `t_range`, from
+    `camera_ir/<camera>/elm_analysis`: inter-ELM = all the native profiles of `inter_elm` with `time` in `t_range`,
+    dashed = those of `elm`; dotted (compare_all) = the mean of all the 5 ms frames in `t_range`, ELMs included.
+    Each profile is interpolated on a common grid of the distance to the separatrix at the midplane (step `dx` [mm];
+    the strike point moves with the equilibrium); mean (line), standard deviation (light band) and standard error
+    (dark band) over profiles. The windows are stored in the group. ELM-mode shots only."""
     from pexdb.ciii_front import _native
     if ax is None:
         fig, ax = plt.subplots(figsize=(7, 4.4))
@@ -973,98 +936,74 @@ def ir_qperp_interelm_average(shots, t_range=(0.9, 1.0), cam="VIR", excl=(0.0005
     for k, s in enumerate(shots):
         s = _native(s)
         base = f"camera_ir/{IR_GROUP[cam]}/"
+        ea = base + "elm_analysis/"
+        if not s.has(ea + "inter_elm/power_flux_perpendicular"):
+            pt._warn(s, f"{cam} inter-ELM average", "no camera_ir elm_analysis (L-mode shot or file not rebuilt)")
+            continue
         q = s[base + "power_flux_perpendicular"] * IR_QPERP_SCALE
         x = s[base + "distance_separatrix_midplane"] * 1e3
         t = s.t_of(base + "power_flux_perpendicular")
-        flagged = s.has(base + "elm_affected")
-        if flagged:                            # 5 ms frames flagged by the builder
-            pkf = np.asarray(s[base + "elm_affected"]).astype(bool)
-            elm = pkf
-            te = np.asarray(s["elm/time_onset"]) if s.has("elm/time_onset") else s.elm_times
-        else:
-            te = ir_elm_peaks(s, elm_cam)      # ELMs detected on `elm_cam` (VIR: cleaner than HIR)
-            dt = t[:, None] - te[None, :]
-            elm = ((dt >= -excl[0]) & (dt <= excl[1])).any(axis=1)
-            pkf = ((dt >= -elm_window[0]) & (dt <= elm_window[1])).any(axis=1)
         win = (t >= t_range[0]) & (t <= t_range[1])
-        grid = np.arange(np.floor(np.nanmin(x[:, win])), np.nanmax(x[:, win]), dx)
+        sets = {"all": (x, q, np.flatnonzero(win), 0)}              # name -> (x, q, columns, number of ELMs)
+        for ph in ("inter_elm", "elm"):
+            tt = np.asarray(s[ea + ph + "/time"])
+            m = np.flatnonzero((tt >= t_range[0]) & (tt <= t_range[1]))
+            sets[ph] = (np.asarray(s[ea + ph + "/distance_separatrix_midplane"]) * 1e3,
+                        np.asarray(s[ea + ph + "/power_flux_perpendicular"]) * IR_QPERP_SCALE, m,
+                        np.unique(np.asarray(s[ea + ph + "/elm_index"])[m]).size)
+        xs_all = np.concatenate([np.ravel(v[0][:, v[2]]) for v in sets.values() if len(v[2])])
+        grid = np.arange(np.floor(np.nanmin(xs_all)), np.nanmax(xs_all), dx)
 
-        def on_grid(frames):
-            out = np.full((frames.size, grid.size), np.nan)
-            for n, f in enumerate(frames):
-                ok = np.isfinite(x[:, f]) & np.isfinite(q[:, f])
-                o = np.argsort(x[ok, f])
+        def on_grid(name):
+            X, Q, cols, _ = sets[name]
+            out = np.full((len(cols), grid.size), np.nan)
+            for n, f in enumerate(cols):
+                ok = np.isfinite(X[:, f]) & np.isfinite(Q[:, f])
+                o = np.argsort(X[ok, f])
                 if ok.sum() > 2:
-                    out[n] = np.interp(grid, x[ok, f][o], q[ok, f][o], left=np.nan, right=np.nan)
+                    out[n] = np.interp(grid, X[ok, f][o], Q[ok, f][o], left=np.nan, right=np.nan)
             return out
 
-        keep = np.flatnonzero(win & ~elm)
         c = f"C{k}"
-        nel = int(np.sum((te >= t_range[0]) & (te <= t_range[1])))
-        avg = base + "elm_average/"
-        ea = flagged and s.has(avg + "all/power_flux_perpendicular/mean")
-        if ea:                                   # ELM-synchronised profiles, drawn at the mean position of each point
-            tau = s[avg + "time_since_elm"]
-            prof = s[avg + "all/power_flux_perpendicular/mean"] * IR_QPERP_SCALE          # (position, bin)
-            n_elm = s[avg + "all/n_elm"]
-            xe = np.nanmean(x[:, win], axis=1)
-            o = np.argsort(xe)
-        if keep.size >= 3:
-            Q = on_grid(keep)
+        nin, nelm, nall = len(sets["inter_elm"][2]), len(sets["elm"][2]), len(sets["all"][2])
+        good = np.ones(grid.size, bool)
+        if nin >= 3:
+            Q = on_grid("inter_elm")
             n = np.sum(np.isfinite(Q), axis=0)
             mean, std = np.nanmean(Q, axis=0), np.nanstd(Q, axis=0)
             sem = std / np.sqrt(np.maximum(n, 1))
-            good = n >= min(10, keep.size)
+            good = n >= min(10, nin)
             ax.fill_between(grid[good], (mean - std)[good], (mean + std)[good], color=c, alpha=0.15, lw=0)
             ax.fill_between(grid[good], (mean - sem)[good], (mean + sem)[good], color=c, alpha=0.35, lw=0)
             ax.plot(grid[good], mean[good], "-", color=c, lw=1.5,
-                    label=f"#{s.shot} inter-ELM ({keep.size}/{int(win.sum())} frames, {nel} ELMs)")
-        else:                                    # every 5 ms frame has an ELM in it (flag: -0.5 .. +4 ms around an onset)
-            good = np.ones(grid.size, bool)
-            if ea:
-                ib = int(np.argmin(np.abs(tau + 1e-3)))
-                ax.plot(xe[o], prof[o, ib], "-", color=c, lw=1.5,
-                        label=f"#{s.shot} before the ELM ({tau[ib] * 1e3:.1f} ms, {int(n_elm[ib])} ELMs; "
-                              f"no ELM-free 5 ms frame)")
-        if ea:
-            ib = int(np.argmin(np.abs(tau - 0.25e-3)))
-            ax.plot(xe[o], prof[o, ib], "--", color=c, lw=1.0,
-                    label=f"#{s.shot} ELM {tau[ib] * 1e3:.2f} ms after onset ({int(n_elm[ib])} ELMs)")
-        else:
-            Qe = on_grid(np.flatnonzero(win & pkf))
-            ax.plot(grid[good], np.nanmean(Qe, axis=0)[good], "--", color=c, lw=1.0,
-                    label=f"#{s.shot} " + ("ELM-affected" if flagged else "ELM peak") + f" ({Qe.shape[0]} frames)")
-        if compare_all:
-            ax.plot(grid[good], np.nanmean(on_grid(np.flatnonzero(win)), axis=0)[good], ":", color=c,
-                    lw=1.0, label=f"#{s.shot} all frames")
+                    label=f"#{s.shot} inter-ELM ({nin} profiles, {sets['inter_elm'][3]} ELMs)")
+        if nelm:
+            ax.plot(grid[good], np.nanmean(on_grid("elm"), axis=0)[good], "--", color=c, lw=1.0,
+                    label=f"#{s.shot} ELM ({nelm} profiles, {sets['elm'][3]} ELMs)")
+        if compare_all and nall:
+            ax.plot(grid[good], np.nanmean(on_grid("all"), axis=0)[good], ":", color=c,
+                    lw=1.0, label=f"#{s.shot} all frames ({nall})")
     ax.axhline(0, color="k", lw=0.5)
     ax.grid(alpha=0.3)
     ax.set_xlabel(r"$R-R_{sep}$ midplane [mm]")
     ax.set_ylabel(r"$q_\perp$ [MW m$^{-2}$]")
-    ax.set_title(f"{cam} inter-ELM mean, {t_range[0]}-{t_range[1]} s  (" + (
-        "ELM flags of the database; " if flagged else f"ELMs from IR power, masked -{excl[0]*1e3:g}/+{excl[1]*1e3:g} ms; ")
-        + "band $\\pm1\\sigma$, dark s.e.m.)", fontsize=9)
-    ax.legend(fontsize=7, frameon=False)
+    ax.set_title(f"{cam} inter-ELM mean, {t_range[0]}-{t_range[1]} s  (elm_analysis; "
+                 "band $\\pm1\\sigma$, dark s.e.m.)", fontsize=9)
+    if ax.get_legend_handles_labels()[0]:
+        ax.legend(fontsize=7, frameon=False)
     fig.tight_layout()
     return fig, ax
 
-def lp_jsat_interelm_average(shot, t_range=(0.9, 1.0), targets=("outer", "inner"), elm_cam="VIR",
-                             excl=(0.0005, 0.004), elm_window=(0.0003, 0.0007), dx=1.0, perp=True, axes=None):
-    """Statistical inter-ELM average of the Langmuir-probe ion saturation current density [kA/m^2]
+
+def lp_jsat_interelm_average(shot, t_range=(0.9, 1.0), targets=("outer", "inner"), dx=1.0, perp=True, axes=None):
+    """Statistical average of the Langmuir-probe ion saturation current density profile [kA/m^2] over `t_range`
     against the distance to the separatrix at the midplane [mm], one panel per target.
-    Uses the fast probe data (`langmuir_probes/<target>_target/fast/j_i_{saturation,parallel}`, 0.1 ms grid).
-    The probe positions (10 ms samples) are interpolated in time on the fast grid. ELMs are the IR power peaks
-    (ir_elm_peaks, camera `elm_cam`); frames within [t_peak - excl[0], t_peak + excl[1]] are dropped
-    (the Jsat tail after an ELM is longer than the IR one). Each frame is interpolated on a common grid
-    (step `dx` [mm]); lines = mean over inter-ELM frames, light band +-1 sigma, dark band s.e.m.;
-    dashed = mean over the ELM peak frames (t_peak -elm_window[0] .. +elm_window[1]); dotted = all frames.
-    perp=True: j_i_saturation, the current density projected on the target (j_i_parallel x |sin(b_field_angle)|,
-    as in power_flux_perpendicular). perp=False: j_i_parallel, along B.
-    Files with the ELM layers have no fast per-probe data. They give the 1 ms profile averaged in 5 ms frames
-    (`binned_5ms`): the inter-ELM mean uses `j_i_saturation_inter_elm` (frames without an inter-ELM sample are
-    left out), dotted = all samples, and the dashed line is the ELM-synchronised average (`elm_average`) in the
-    bin 0-0.5 ms after the onset, placed at the mean position of each probe over `t_range` (`excl`, `elm_window`,
-    `elm_cam` are not used). j_i_parallel there is j_i_saturation / |sin(angle)|."""
+    The probe profiles are the 10 ms sweep fits (`langmuir_probes/<target>_target/j_i_saturation`, on the group's time:
+    the native samples in L-mode, the 5 ms grid interpolated from them in ELM mode). They are inter-ELM data and
+    have no ELM resolution, so there is no ELM curve: the line is the mean over the frames in `t_range` (each
+    interpolated on a common grid of dsep, step `dx` [mm]), light band +-1 sigma, dark band s.e.m.
+    perp=True: j_i_saturation, the current density projected on the target (j_i_parallel x |sin(b_field_angle)|, as in
+    power_flux_perpendicular). perp=False: j_i_parallel, along B."""
     from pexdb.ciii_front import _native
     shot = _native(shot)
     if axes is None:
@@ -1072,89 +1011,40 @@ def lp_jsat_interelm_average(shot, t_range=(0.9, 1.0), targets=("outer", "inner"
         axes = axes[0]
     else:
         fig = axes[0].figure
-    from pexdb.elm_sync import PRE as elm_sync_pre, POST as elm_sync_post
-    binned = shot.has(f"langmuir_probes/{targets[0]}_target/binned_5ms/j_i_saturation_inter_elm")
-    te = None if binned else ir_elm_peaks(shot, elm_cam)
+    jname = "j_i_saturation" if perp else "j_i_parallel"
     for ax, tg in zip(axes, targets):
         base = f"langmuir_probes/{tg}_target/"
-        ts = shot["langmuir_probes/time"]
-        ds = shot[base + "distance_separatrix_midplane"] * 1e3              # (probe, 10 ms samples)
-        if binned:
-            b = base + "binned_5ms/"
-            t = shot[b + "time"]
-            x = np.array([np.interp(t, ts, d) for d in ds])                 # (probe, 5 ms frames)
-            if perp:
-                sinf = np.ones_like(x)
-            else:
-                ang = shot[base + "b_field_angle"]
-                sinf = np.abs(np.sin(np.deg2rad(np.array([np.interp(t, ts, a) for a in ang]))))
-            J = shot[b + "j_i_saturation_inter_elm"] * 1e-3 / sinf          # inter-ELM mean per frame, kA/m^2
-            Jall = shot[b + "j_i_saturation"] * 1e-3 / sinf
-            J, Jall = np.where(J > 0, J, np.nan), np.where(Jall > 0, Jall, np.nan)
-            elm = np.zeros(t.size, bool)
-            pkf = np.zeros(t.size, bool)
-        else:
-            jname = "fast/j_i_saturation" if perp else "fast/j_i_parallel"
-            J = shot[base + jname] * 1e-3                                   # (probe, t) kA/m^2
-            t = shot.t_of(base + jname)
-            x = np.array([np.interp(t, ts, d) for d in ds])                 # (probe, t)
-            J = np.where(J > 0, J, np.nan)
-            Jall = J
-            dt = t[:, None] - te[None, :]
-            elm = ((dt >= -excl[0]) & (dt <= excl[1])).any(axis=1)
-            pkf = ((dt >= -elm_window[0]) & (dt <= elm_window[1])).any(axis=1)
+        if not shot.has(base + jname):
+            raise Unavailable(f"shot {shot.shot}: no {base}{jname}")
+        t = np.asarray(shot.t_of(base + jname))
+        x = np.asarray(shot[base + "distance_separatrix_midplane"]) * 1e3          # (probe, t)
+        J = np.asarray(shot[base + jname]) * 1e-3                                  # kA/m^2
+        J = np.where(J > 0, J, np.nan)
         win = (t >= t_range[0]) & (t <= t_range[1])
+        frames = np.flatnonzero(win)
+        if frames.size < 3:
+            raise Unavailable(f"shot {shot.shot}: fewer than 3 probe frames in {t_range}")
         grid = np.arange(np.floor(np.nanmin(x[:, win])), np.nanmax(x[:, win]), dx)
-
-        def on_grid(frames, A=None):
-            A = J if A is None else A
-            out = np.full((frames.size, grid.size), np.nan)
-            for n, f in enumerate(frames):
-                ok = np.isfinite(x[:, f]) & np.isfinite(A[:, f])
-                o = np.argsort(x[ok, f])
-                if ok.sum() > 2:
-                    out[n] = np.interp(grid, x[ok, f][o], A[ok, f][o], left=np.nan, right=np.nan)
-            return out
-
-        keep = np.flatnonzero(win & ~elm)
-        Q = on_grid(keep)
+        Q = np.full((frames.size, grid.size), np.nan)
+        for n, f in enumerate(frames):
+            ok = np.isfinite(x[:, f]) & np.isfinite(J[:, f])
+            o = np.argsort(x[ok, f])
+            if ok.sum() > 2:
+                Q[n] = np.interp(grid, x[ok, f][o], J[ok, f][o], left=np.nan, right=np.nan)
         n = np.sum(np.isfinite(Q), axis=0)
         mean, std = np.nanmean(Q, axis=0), np.nanstd(Q, axis=0)
         sem = std / np.sqrt(np.maximum(n, 1))
-        good = n >= 10
+        good = n >= min(10, frames.size)
         ax.fill_between(grid[good], (mean - std)[good], (mean + std)[good], color="C0", alpha=0.15, lw=0)
         ax.fill_between(grid[good], (mean - sem)[good], (mean + sem)[good], color="C0", alpha=0.35, lw=0)
-        ax.plot(grid[good], mean[good], "-", color="C0", lw=1.5,
-                label=f"inter-ELM ({keep.size}/{int(win.sum())} frames)")
-        if binned:
-            ea = shot.has(base + "elm_average/all/j_i_saturation/mean")
-            if ea:                                  # ELM-synchronised profile, bin 0-0.5 ms after the onset
-                tau = shot[base + "elm_average/time_since_elm"]
-                ib = int(np.argmin(np.abs(tau - 0.25e-3)))
-                pe = shot[base + "elm_average/all/j_i_saturation/mean"][:, ib] * 1e-3
-                if not perp:
-                    pe = pe / np.nanmean(sinf[:, win], axis=1)
-                xe = np.nanmean(x[:, win], axis=1)
-                o = np.argsort(xe)
-                ax.plot(xe[o], pe[o], "--", color="C3", lw=1.0,
-                        label=f"ELM {tau[ib] * 1e3:.2f} ms after onset ({int(shot[base + 'elm_average/all/n_elm'][ib])} ELMs)")
-            ax.plot(grid[good], np.nanmean(on_grid(np.flatnonzero(win), Jall), axis=0)[good], ":", color="k",
-                    lw=1.0, label="all frames")
-        else:
-            Qe = on_grid(np.flatnonzero(win & pkf))
-            ax.plot(grid[good], np.nanmean(Qe, axis=0)[good], "--", color="C3", lw=1.0,
-                    label=f"ELM peak ({Qe.shape[0]} frames)")
-            ax.plot(grid[good], np.nanmean(on_grid(np.flatnonzero(win)), axis=0)[good], ":", color="k",
-                    lw=1.0, label="all frames")
+        ax.plot(grid[good], mean[good], "-", color="C0", lw=1.5, label=f"{frames.size} frames")
         ax.grid(alpha=0.3)
         ax.set_xlabel(r"$R-R_{sep}$ midplane [mm]")
         ax.set_title(f"{tg} target", fontsize=9)
+        ax.legend(fontsize=7, frameon=False)
     axes[0].set_ylabel(r"$j_{sat,\perp}$ [kA m$^{-2}$]" if perp else r"$j_{sat,\parallel}$ [kA m$^{-2}$]")
-    axes[0].legend(fontsize=7, frameon=False)
-    fig.suptitle(f"#{shot.shot} Langmuir probes, inter-ELM $j_{{sat,{"\\perp" if perp else "\\parallel"}}}$, {t_range[0]}-{t_range[1]} s  "
-                 + (f"(5 ms frames, inter-ELM samples only: outside -{elm_sync_pre*1e3:g}/+{elm_sync_post*1e3:g} ms of an ELM onset; "
-                    if binned else f"(ELMs from IR power, masked -{excl[0]*1e3:g}/+{excl[1]*1e3:g} ms; ")
-                 + "band $\\pm1\\sigma$, dark s.e.m.)", fontsize=9)
+    fig.suptitle(f"#{shot.shot} Langmuir probes, $j_{{sat,{'\\perp' if perp else '\\parallel'}}}$, {t_range[0]}-{t_range[1]} s  "
+                 "(10 ms sweep fits = inter-ELM data; band $\\pm1\\sigma$, dark s.e.m.)", fontsize=9)
     fig.tight_layout()
     return fig, axes
 
