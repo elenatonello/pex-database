@@ -9,7 +9,7 @@ ELM-mode files (chosen automatically for ELMy H-modes) have two time grids: the 
 APG pressure gauges, photodiodes, IR power in `<camera>/fast/`) on `t` (0.2 ms, `dt_fast`); every profile and every
 other diagnostic on `t_slow` (5 ms). The probe target currents (`langmuir_probes/<target>_target/fast/`) are on `t` too. TS, CXRS, MANTIS and DSS hold each real sample on the nearest frames (see the group's `time_sample` /
 `measured`); the rest (bolometer, FIR, LIUQE, IR) are means over each 5 ms bin. ELM files also
-hold the ELM list (`elm/`), `elm_affected` flags and `elm_average/` groups, see the README. By default (grid="common") a Shot presents
+hold the ELM list (`elm/`), `elm_affected` flags and `elm_analysis/` groups, see the README. By default (grid="common") a Shot presents
 slow data on the fast grid too, so any mix of diagnostics can be plotted against `t`:
 
     shots = shotdb.load("shots/", grid="native")   # data on their own grids instead

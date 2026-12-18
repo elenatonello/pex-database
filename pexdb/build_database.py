@@ -32,8 +32,8 @@ Usage: python3 -m pexdb.build_database STRUCTexp.mat [out_dir] [--strict] [--mod
 The time base is chosen automatically (--mode=auto, default): ELMy H-mode shots (detected from the
 data, see detect_elms) get the ELM-resolved base (0.6-1.2 s; fast 0D signals - heating, valve, APG pressure
 gauges, photodiodes, IR power - on a 0.2 ms grid, profiles and everything else on a 5 ms grid, see configure()),
-with an `elm` group (ELM list), `elm_affected` flags and `elm_average` groups (ELM-synchronised averages, see
-elm_sync.py); all others the 40-frame base.
+with an `elm` group (ELM list and windows), `elm_affected` flags and `elm_analysis/{elm, inter_elm}` groups (the native
+samples in the ELM / inter-ELM windows, see elm_sync.py); all others the 40-frame base.
 --mode=elm / default force one; --elm is the same as --mode=elm. --regime forces the L/H label (and
 the base when --mode=auto). The NBI1, NBI2 and DNBI powers are stored separately (heating/power_nbi1, power_nbi2, power_dnbi; empty traces are left out) as time traces (window average per frame) in
 all regimes.
@@ -68,7 +68,7 @@ GRIDS = {}                                # tier -> (frames, window); filled by 
 #  1. every profile / 2D quantity on the slow grid (5 ms), with flags telling which samples an ELM affected;
 #  2. fast 0D / integrated signals (HEATING, VALVE, APG, PD, the IR total power, the LP target currents) on the
 #     fast grid (0.2 ms; the LP target currents interpolated from 1 ms samples, see d_lp);
-#  3. ELM-synchronised averages (`elm_average` groups) of both, made from the native data of a stationary interval.
+#  3. ELM phases (`elm_analysis/{elm, inter_elm}` groups): the native samples of a stationary interval in each window.
 # The slow-grid diagnostics hold their samples when they are sampled slower than the slow frames (nearest-sample
 # hold, time_sample / measured) and are averaged in each bin otherwise. WALL is static geometry (no time axis).
 SLOW_DIAGNOSTICS = ("BAR", "BOLO", "FIR", "LIUQE", "TS", "CXRS", "MANTIS", "DSS", "IR")
@@ -356,24 +356,22 @@ def need_available(obj, label):
 
 # --------------------------------------------------------------------------
 # ELM layers. `ELM` holds the ELM list of the shot (set by setup_elm() for ELMy shots in ELM mode, else None);
-# the diagnostics use it for their `elm_average` groups and inter-ELM means, build() for the ELM flags.
+# the diagnostics use it for their `elm_analysis` groups, build() for the ELM flags.
 # Timing / averaging rules: elm_sync.py.
 # --------------------------------------------------------------------------
 ELM = None
 ELM_INTERVAL = None            # (t0, t1) [s] stationary interval of the ELM averages (--elm-interval=t0,t1);
                                # default: from ELM_SETTLE after the first ELM onset to the end of the window
 ELM_SETTLE = 0.05              # [s]
-ELM_FAST_RANGE = (-2e-3, 12e-3)                    # [s] from the ELM onset, bins of the fast signals
-ELM_FAST_STEP = 0.2e-3                             # [s] bin width (0.5 ms for the 1 ms probe samples)
-ELM_SLOW_EDGES = np.array([-2, 0, 3, 6, 10, 15]) * 1e-3    # [s] bins of the slow-sampled diagnostics (TS, CXRS, DSS)
 # integration window [s] of the slow diagnostics that hold their samples (default: the slow frame width)
 ELM_WINDOWS = {"charge_exchange": 8e-3, "spectrometer_visible": 5e-3, "thomson_scattering": 0.0}
 ELM_FLAG_MIN_STEP = 2e-3       # only groups sampled this slowly (or slower) get an `elm_affected` flag
-HELD_LEAVES = ("data", "emissivity")               # arrays of the held diagnostics that get an ELM average
-HELD_IDS = ("spectrometer_visible",)              # still elm_average (DSS); TS and CXRS have elm_analysis (HELD_ANALYSIS)
 HELD_ANALYSIS = {"thomson_scattering": dict(axis=0, phases=("elm", "inter_elm")),     # time on the first axis, instantaneous
                  "charge_exchange": dict(axis=-1, phases=("inter_elm",),                # (channel, t); integration window
-                                         inter=(1e-3, 0.5e-3))}   # [s] shorter recovery than the global window: samples are sparse
+                                         inter=(1e-3, 0.5e-3)),   # [s] shorter recovery than the global window: samples are sparse
+                 # DSS: 5 ms contiguous samples; the ELM response ends 5 ms after the onset, so the time stamp is taken as the
+                 # END of the integration window (no physical delay): the window is [time - w, time], centre time - w/2
+                 "spectrometer_visible": dict(axis=-1, phases=("elm", "inter_elm"), stamp="end")}
 
 
 def setup_elm(det):
@@ -399,44 +397,8 @@ def setup_elm(det):
            "reference": det.get("best") or ""}
     print(f"  ELM list: {peaks.size} ELMs ({int((~bad).sum())} onsets refined on {ELM['reference']}); stationary "
           f"interval {iv[0]:.3f}-{iv[1]:.3f} s: {int(in_iv.sum())} ELMs")
-    if in_iv.sum() < 2 * elm_sync.MIN_ELM:
-        print(f"  WARNING: only {int(in_iv.sum())} ELMs in the interval for the ELM averages")
-
-
-def elm_block(t, arrays, units=None, step=None, edges=None):
-    """ELM-synchronised averages of `arrays` {name: array with time on the last axis} sampled at native times t,
-    for the `elm_average` group of a diagnostic (None outside ELMy shots). Fast signals: bins of `step`
-    (default ELM_FAST_STEP) over ELM_FAST_RANGE from the onset; slow-sampled ones: pass edges=ELM_SLOW_EDGES."""
-    if ELM is None:
-        return None
-    t = np.asarray(t, float).ravel()
-    arrays = {k: np.asarray(v, float) for k, v in arrays.items()}
-    for k, v in list(arrays.items()):                       # a trace with a few more values than time stamps: trim
-        if v.shape[-1] != t.size:
-            n = min(v.shape[-1], t.size)
-            if abs(v.shape[-1] - t.size) > 3 or n < 10:
-                print(f"  note: no ELM average of '{k}': {v.shape[-1]} values but {t.size} time stamps")
-                return None
-            arrays[k] = v[..., :n]
-            t = t[:n]
-    if edges is None:
-        step = step or ELM_FAST_STEP
-        edges = np.arange(ELM_FAST_RANGE[0], ELM_FAST_RANGE[1] + step / 2, step)
-    keep = (t >= ELM["interval"][0] - 0.02) & (t <= ELM["interval"][1] + 0.02)
-    if keep.sum() < 10:
-        return None
-    r = elm_sync.sync_average(t[keep], {k: v[..., keep] for k, v in arrays.items()},
-                              ELM["onsets"], ELM["in_interval"], edges)
-    if r is None:
-        return None
-    for nm, u in (units or {}).items():
-        if nm in r["all"] and u:
-            r["all"][nm]["units"] = u
-    r["interval"] = np.array(ELM["interval"])
-    r["description"] = ("averages over all the ELMs with onset in `interval`, in bins of time since the ELM onset; "
-                        "n = samples, n_elm = ELMs per bin; mean and std are NaN in bins reached by fewer than "
-                        f"{elm_sync.MIN_ELM} ELMs; samples contaminated by a neighbouring ELM are left out")
-    return r
+    if in_iv.sum() < 10:
+        print(f"  WARNING: only {int(in_iv.sum())} ELMs in the interval for the ELM analysis")
 
 
 def elm_analysis(t, arrays, units=None, window=None):
@@ -587,13 +549,18 @@ def add_held_analysis(node, ids):
         n = tsa.size
         w = float(node["window"]) if "window" in node else ELM_WINDOWS.get(ids, 0.0)
         a, b = cfg.get("inter", elm_sync.INTER_ELM_WINDOW)
-        sel = elm_sync.window_samples(tsa[meas], ELM["onsets"], ELM["in_interval"],
+        e0, e1 = elm_sync.ELM_WINDOW
+        # the integration window is [centre - w/2, centre + w/2]; the time stamp is its centre or (stamp="end") its end
+        centre = tsa - (w / 2 if cfg.get("stamp") == "end" else 0.0)
+        # ELM phase: the window overlaps the ELM window; inter-ELM: the whole window lies inside the inter-ELM window
+        sel = elm_sync.window_samples(centre[meas], ELM["onsets"], ELM["in_interval"], elm=(e0 - w / 2, e1 + w / 2),
                                       inter=(a + w / 2, b + w / 2), t_range=ELM["interval"])
         res = {}
         for ph in cfg["phases"]:
             r = sel[ph]
             frames = meas[r["index"]]
-            g = {"time": tsa[frames], "time_units": "s", "time_since_onset": r["time_since_onset"],
+            g = {"time": tsa[frames], "time_units": "s",
+                 "time_since_onset": r["time_since_onset"],      # of the centre of the integration window
                  "elm_index": r["elm_index"].astype(np.int32),
                  "n_elm": int(np.unique(r["elm_index"]).size),
                  "window": np.array(elm_sync.ELM_WINDOW if ph == "elm" else (a, b), float),
@@ -603,10 +570,19 @@ def add_held_analysis(node, ids):
                                    cfg["axis"])}
             if w:
                 g["integration_window"], g["integration_window_units"] = w, "s"
+                g["window_on_centre"] = np.array([e0 - w / 2, e1 + w / 2] if ph == "elm" else [a + w / 2, b + w / 2])
+                g["window_on_centre_description"] = ("`window` widened by half the integration window: what applies to "
+                                                     "the centre time (time_since_onset) of the samples")
+                g["time_center"], g["time_center_units"] = centre[frames], "s"
+                g["time_center_description"] = ("centre of the integration window: `time` for stamp = centre, "
+                                                "`time` - integration_window/2 if `time` is the end of the integration")
             if "time_to_next_onset" in r:
                 g["time_to_next_onset"] = r["time_to_next_onset"]
             res[ph] = g
-        res["description"] = ("real samples only (no hold), at their time_sample, in the windows of elm/windows (or the one stated below)"
+        res["description"] = ("real samples only (no hold), in the windows of elm/windows (or the one stated below); "
+                              + ("time_since_onset is that of the window centre, `time` is the END of the integration "
+                                 "window (no physical delay assumed); " if cfg.get("stamp") == "end" else "")
+                              + "elm = the integration window overlaps the ELM window (widened by half the window)"
                               + (f"; each sample's whole integration window lies inside the inter-ELM window [{a * 1e3:g} ms "
                                  f"after the previous onset, {b * 1e3:g} ms before the next] (the window widened by half "
                                  "the integration window on each side), so no ELM touches it; samples an ELM touches are "
@@ -617,45 +593,6 @@ def add_held_analysis(node, ids):
     for k, v in list(node.items()):
         if isinstance(v, dict):
             add_held_analysis(v, ids)
-
-
-def add_held_averages(node, ids, path=()):
-    """ELM averages of the diagnostics that hold slow samples (DSS; TS and CXRS have elm_analysis): written as `elm_average` next to the
-    time_sample / measured of each group, from the real samples only, in the bins ELM_SLOW_EDGES (the samples have
-    their own integration windows: this is an average in time since the ELM, not a resolved ELM response)."""
-    if isinstance(node, Missing_group) or not isinstance(node, dict):
-        return
-    if "time_sample" in node and "measured" in node:
-        meas = np.asarray(node["measured"]).astype(bool)
-        n = meas.size
-        arrays, units = {}, {}
-
-        def collect(d, trail):
-            for k, v in d.items():
-                if isinstance(v, dict) and not isinstance(v, Missing_group):
-                    collect(v, trail + (k,))
-                elif k in HELD_LEAVES and np.ndim(v) >= 1 and np.asarray(v).dtype.kind == "f":
-                    axes = [a for a, sz in enumerate(np.shape(v)) if sz == n]
-                    if not axes:
-                        continue
-                    ax = axes[0] if ids == "thomson_scattering" else axes[-1]
-                    name = "_".join(x for x in trail if x != "spectral_line") or k
-                    if k != "data" and not name.endswith(k):
-                        name += "_" + k
-                    arrays[name] = np.moveaxis(np.asarray(v, float), ax, -1)[..., meas]
-                    units[name] = UNITS_BY_PARENT.get((trail[-1] if trail else "", k), UNITS.get(k, ""))
-        collect({k: v for k, v in node.items() if isinstance(v, dict)}, ())
-        for k in HELD_LEAVES:                                  # arrays directly in the node
-            if k in node and np.ndim(node[k]) >= 1:
-                collect({k: node[k]}, ())
-        if arrays:
-            ts = np.asarray(node["time_sample"], float)[meas]
-            blk = elm_block(ts, arrays, units, edges=ELM_SLOW_EDGES)
-            if blk is not None:
-                node["elm_average"] = blk
-    for k, v in list(node.items()):
-        if isinstance(v, dict) and k != "elm_average":
-            add_held_averages(v, ids, path + (k,))
 
 
 # --------------------------------------------------------------------------
@@ -2152,7 +2089,7 @@ def elm_group(db=None):
            "reference_signal": e["reference"], "onsets_refined": e["n_refined"],
            "onset_definition": (f"{elm_sync.ONSET_FRAC:g} of the way from the lowest point of the {elm_sync.SMOOTH * 1e3:g} ms-"
                                 f"smoothed reference signal in the {elm_sync.LOOKBACK * 1e3:g} ms before the peak to the peak"),
-           "pre": elm_sync.PRE, "post": elm_sync.POST, "recovery": elm_sync.RECOVERY,
+           "pre": elm_sync.PRE, "post": elm_sync.POST,
            "windows": {"elm": np.array(elm_sync.ELM_WINDOW), "inter_elm": np.array(elm_sync.INTER_ELM_WINDOW),
                        "units": "s",
                        "description": "default windows of the `elm_analysis` groups, relative to the ELM onset: elm = "
@@ -2263,8 +2200,6 @@ def build(src, strict=False, mode="auto", t0=None, t1=None, dt_fast=2e-4, dt_slo
             add_elm_flags(g, ids)
             if ids in HELD_ANALYSIS:
                 add_held_analysis(g, ids)
-            elif ids in HELD_IDS:
-                add_held_averages(g, ids)
         db["elm"] = elm_group(db)
     info = shot_info(m)
     info["_elm_times"] = detect_elms(m)["times"]

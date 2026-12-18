@@ -7,27 +7,19 @@ Definitions (all times in seconds)
   amplitude  peak - baseline [units of the reference signal]
 An ELM "affects" a sample if the sample's integration interval overlaps [onset - PRE, onset + POST].
 
-ELM-synchronised average: every sample is given the time tau from the onset of the nearest ELM
-  tau < 0   sample up to -TAU_BEFORE before an onset; used only if the previous ELM was >= RECOVERY earlier
-  tau >= 0  sample after the last onset; used only if the next onset is more than PRE away
-(so a sample is never counted for an ELM it is contaminated by the neighbour of), and averaged in the bins of
-`edges` over the ELMs with onset in the chosen interval. Mean, standard deviation (over samples), number of samples and
-of ELMs per bin; mean and std are NaN in bins reached by fewer than MIN_ELM ELMs.
+ELM phases (window_samples): the native samples of a diagnostic that fall in the ELM window or in the inter-ELM window
+of the ELMs of the stationary interval (see ELM_WINDOW, INTER_ELM_WINDOW), each with its time since the onset.
 """
-import warnings
 import numpy as np
 
 PRE = 0.5e-3              # [s] an ELM affects data from this long before its onset ...
 POST = 4e-3               # [s] ... until this long after it (crash + recovery; DSS lags the ELM by 2-5 ms)
-RECOVERY = 4e-3           # [s] a pre-ELM sample needs the previous ELM to be at least this far back
-TAU_BEFORE = 2e-3         # [s] longest "before the ELM" time kept in the averages
 ONSET_FRAC = 0.1          # onset: this fraction of the way from the baseline to the peak
 LOOKBACK = 3e-3           # [s] the baseline is searched this far (at most) before the peak
 SMOOTH = 0.1e-3           # [s] running mean applied to the reference signal for the onset
 ELM_WINDOW = (0.1e-3, 0.7e-3)      # [s] ELM phase: onset +0.1 ms ... +0.7 ms = the peak (IR, D-alpha: rise starts at 0.1 ms,
                                    # maximum at 0.3 ms, back to 50 % of the excess at 0.7 ms)
 INTER_ELM_WINDOW = (3e-3, 0.5e-3)  # [s] inter-ELM phase: from this long AFTER the previous onset to this long BEFORE the next
-MIN_ELM = 5               # bins reached by fewer ELMs than this are set to NaN (n and n_elm are still stored)
 
 
 def refine_onsets(t, y, peaks):
@@ -104,24 +96,6 @@ def affected(ts, window, onsets, pre=PRE, post=POST):
     return out
 
 
-def assign(t, onsets, lo=-TAU_BEFORE):
-    """For sample times t: (index of the ELM each belongs to, time from its onset tau, valid). See the module doc."""
-    t, onsets = np.asarray(t, float), np.asarray(onsets, float)
-    n = onsets.size
-    j = np.searchsorted(onsets, t, side="right") - 1                 # last onset <= t  (-1: none)
-    nxt = np.clip(j + 1, 0, max(n - 1, 0))
-    prv = np.clip(j, 0, max(n - 1, 0))
-    has_next, has_prev = (j + 1 < n), (j >= 0)
-    tau_next = np.where(has_next, t - onsets[nxt], np.inf)           # <= 0
-    tau_prev = np.where(has_prev, t - onsets[prv], np.inf)           # >= 0
-    pre_elm = has_next & (tau_next >= lo) & (tau_next < 0)
-    k = np.where(pre_elm, nxt, prv)
-    tau = np.where(pre_elm, tau_next, tau_prev)
-    valid = np.where(pre_elm, ~has_prev | (tau_prev >= RECOVERY), has_prev & (~has_next | (-tau_next > PRE)))
-    valid &= np.isfinite(t) & np.isfinite(tau) & (n > 0)
-    return k, tau, valid
-
-
 def window_samples(t, onsets, in_interval, elm=ELM_WINDOW, inter=INTER_ELM_WINDOW, t_range=None):
     """Which native samples (times t) belong to the ELM phase and to the inter-ELM phase of the ELMs flagged by
     `in_interval` (same order as `onsets`).
@@ -159,47 +133,4 @@ def window_samples(t, onsets, in_interval, elm=ELM_WINDOW, inter=INTER_ELM_WINDO
     j = np.flatnonzero(is_inter)
     out["inter_elm"] = {"index": j, "time_since_onset": dt_prev[j], "time_to_next_onset": dt_next[j],
                         "elm_index": order[prv[j]]}
-    return out
-
-
-def _stats(Y, sel):
-    """mean, std, n of Y[..., sel] over the last axis, NaN-aware."""
-    a = Y[..., sel]
-    n = np.sum(np.isfinite(a), axis=-1)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        return np.nanmean(a, axis=-1), np.nanstd(a, axis=-1), n
-
-
-def sync_average(t, arrays, onsets, in_interval, edges):
-    """ELM-synchronised averages. `arrays`: {name: array whose LAST axis is time t}; `onsets`, `in_interval`: per ELM.
-    Returns {"time_since_elm": centres, "time_since_elm_edges": edges, "all": {"n_elm": per bin,
-    name: {"mean", "std", "n"}}}, or None if nothing can be averaged."""
-    t = np.asarray(t, float).ravel()
-    edges = np.asarray(edges, float)
-    k, tau, valid = assign(t, onsets, lo=min(edges[0], -1e-12))
-    inter = np.asarray(in_interval, bool)
-    base = valid & inter[np.clip(k, 0, max(inter.size - 1, 0))] if inter.size else valid
-    if not base.any():
-        return None
-    out = {"time_since_elm": 0.5 * (edges[:-1] + edges[1:]), "time_since_elm_edges": edges}
-    g = {}
-    nb = edges.size - 1
-    n_elm = np.zeros(nb, np.uint16)
-    stats = {nm: [np.full(Y.shape[:-1] + (nb,), np.nan) for _ in range(2)]
-             + [np.zeros(Y.shape[:-1] + (nb,), np.uint32)] for nm, Y in arrays.items()}
-    for b in range(nb):
-        sel = base & (tau >= edges[b]) & (tau < edges[b + 1])
-        if not sel.any():
-            continue
-        n_elm[b] = np.unique(k[sel]).size
-        for nm, Y in arrays.items():
-            m, sd, n = _stats(np.asarray(Y, float), sel)
-            stats[nm][0][..., b], stats[nm][1][..., b], stats[nm][2][..., b] = m, sd, n
-    g["n_elm"] = n_elm
-    thin = n_elm < MIN_ELM
-    for nm, (m, sd, n) in stats.items():
-        m[..., thin], sd[..., thin] = np.nan, np.nan
-        g[nm] = {"mean": m, "std": sd, "n": n}
-    out["all"] = g
     return out
