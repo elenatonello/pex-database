@@ -853,7 +853,7 @@ def d_lp(m):
             with on_grid("slow"):
                 return interpolate(arr, t_nat, 1)
         g = np.where(take[None] >= 0, arr[:, np.clip(take, 0, None)], np.nan)      # (n, K, frames)
-        return np.moveaxis(g, 1, 0).reshape(take.shape[0] * arr.shape[0], -1)
+        return np.moveaxis(g, 1, 0).reshape(take.shape[0] * arr.shape[0], take.shape[1])     # explicit: a group may have 0 probes
 
     def per_row(x):
         """Per-probe array (n, ...) -> per-row array, repeated for each sample slot (L-mode; unchanged in ELM mode)."""
