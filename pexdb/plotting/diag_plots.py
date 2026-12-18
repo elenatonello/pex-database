@@ -15,7 +15,7 @@ All functions take a list of shotdb.Shot and return (fig, axes). Typical use:
     dp.vs_density(shots)
     dp.power_balance_vs_density(shots)
     dp.vir_vs_hir(shots)
-    dp.ir_qperp_profiles(shots, times=(0.8, 1.0, 1.2))
+    dp.ir_qperp_profiles(shots, times=(0.8, 1.0, 1.2))                      # phase="time" | "elm" | "inter_elm"
     dp.dss_profiles(shots, lines=("CII_6582", "Ti"), x="z")
     dp.dss_chords(shots, chords=(5, 15, 25), lines=("CII_6582", "Ti"), x="nesep")
 """
@@ -694,36 +694,134 @@ def vir_vs_hir(shots, color_by="auto", t_range=(0.6, 1.6)):
 IR_QPERP_SCALE = 1e-6      # W/m^2 -> MW/m^2 (units of qperp are not stored in the database; assumed W/m^2)
 
 
-def ir_qperp_profiles(shots, times=(0.8, 1.0, 1.2), targets=("HIR", "VIR"), color_by="auto", **kw):
-    """Perpendicular heat flux q_perp [MW/m^2] from the IR cameras against the distance to
-    the separatrix at the midplane [mm], one row per camera (HIR = inner, VIR = outer
-    target), one column per time. The IR cameras only provide dsep (no rho)."""
+def _mean_on_grid(xs, ys, dx=0.5):
+    """Mean of profiles (list of x [mm], y), each interpolated on a common grid of x (the strike point moves, so
+    the points of different profiles are not at the same distance to the separatrix). -> (grid, mean) or None."""
+    prof = []
+    for x, y in zip(xs, ys):
+        ok = np.isfinite(x) & np.isfinite(y)
+        if ok.sum() > 2:
+            o = np.argsort(x[ok])
+            prof.append((x[ok][o], y[ok][o]))
+    if not prof:
+        return None
+    grid = np.arange(np.floor(min(p[0][0] for p in prof)), max(p[0][-1] for p in prof), dx)
+    Q = np.array([np.interp(grid, px, py, left=np.nan, right=np.nan) for px, py in prof])
+    n = np.sum(np.isfinite(Q), axis=0)
+    good = n >= max(1, 0.5 * len(prof))                      # only where most of the profiles reach
+    with np.errstate(all="ignore"):
+        mean = np.nanmean(Q, axis=0)
+    return grid[good], mean[good]
+
+
+def ir_qperp_profiles(shots, times=(0.8, 1.0, 1.2), targets=("HIR", "VIR"), color_by="auto", phase="time",
+                      elm_range=(0.0, 1e-3), inter_range=(2e-3, None), average=True, quantity="perp", **kw):
+    """Heat flux from the IR cameras [MW/m^2] against the distance to the separatrix at the
+    midplane [mm]: quantity = "perp" (q_perp, to the surface) or "par" (q_parallel, along the field line; stored when
+    the camera analysis provides it); one row per camera (HIR = inner, VIR = outer target). Every profile that goes into the average is
+    drawn (small light markers); the average (line) is drawn on top if `average`.
+
+    phase = "time":      one column per entry of `times`: a time [s] (the 5 ms frame closest to it) or a window
+                         (t0, t1): all the frames inside it, ELMs included.
+    phase = "elm":       a single column with all the `elm_average` bins of time since the ELM onset inside
+                         `elm_range` (default 0-1 ms [s]): the ELM-synchronised profiles, mean over the ELMs of the
+                         stationary interval.
+    phase = "inter_elm": the same with the bins in `inter_range` (default from 2 ms on; None = to the end of
+                         the bins).
+    The elm / inter_elm profiles are plotted against the ELM-averaged dsep (files without it: the mean dsep over
+    the stationary interval). They need an ELM-mode file."""
+    from pexdb.ciii_front import _native
+    if phase not in ("time", "elm", "inter_elm"):
+        raise ValueError(f"phase must be 'time', 'elm' or 'inter_elm', not {phase!r}")
     names = {"HIR": "inner target (HIR)", "VIR": "outer target (VIR)"}
+    if quantity not in ("perp", "par"):
+        raise ValueError(f"quantity must be 'perp' or 'par', not {quantity!r}")
+    qname = {"perp": "power_flux_perpendicular", "par": "power_flux_parallel"}[quantity]
+    qlabel = {"perp": r"$q_\perp$", "par": r"$q_\parallel$"}[quantity]
+    if phase == "time":
+        cols = [tuple(t) if np.ndim(t) else float(t) for t in times]
+    else:
+        lo, hi = elm_range if phase == "elm" else inter_range
+        cols = [(lo, hi)]
 
-    def getter(cam):
-        def g(s):
-            q = s[f"camera_ir/{IR_GROUP[cam]}/power_flux_perpendicular"]                      # (position, t)
-            d = s[f"camera_ir/{IR_GROUP[cam]}/distance_separatrix_midplane"]
-            return d.T * 1e3, q.T, None
-        return g
+    def profiles(s, cam, col):
+        """(list of x [mm], list of y [W/m^2], label) of the profiles drawn for one shot, camera and column."""
+        s = _native(s)
+        base = f"camera_ir/{IR_GROUP[cam]}/"
+        if phase == "time":
+            if not s.has(base + qname):
+                raise Unavailable(f"{cam}: no {qname}")
+            q = np.asarray(s[base + qname])                                           # (position, t)
+            d = np.asarray(s[base + "distance_separatrix_midplane"])
+            t = np.asarray(s.t_of(base + qname))
+            if np.ndim(col):
+                f = np.flatnonzero((t >= col[0]) & (t <= col[1]))
+            elif s.covers(col, t):
+                f = [int(np.argmin(abs(t - col)))]
+            else:
+                f = []
+            if len(f) == 0:
+                raise Unavailable(f"{cam}: no frame at {col}")
+            return [d[:, k] * 1e3 for k in f], [q[:, k] for k in f]
+        avg = base + "elm_average/"
+        if not s.has(avg + f"all/{qname}/mean"):
+            raise Unavailable(f"{cam}: no ELM average of {qname} (not an ELM-mode file, or built before it was stored)")
+        ts = np.asarray(s[avg + "time_since_elm"])
+        y = np.asarray(s[avg + f"all/{qname}/mean"])                                  # (position, bin)
+        if s.has(avg + "all/distance_separatrix_midplane/mean"):
+            x = np.asarray(s[avg + "all/distance_separatrix_midplane/mean"])
+        else:                                                   # older files: mean position over the interval
+            iv = np.asarray(s[avg + "interval"])
+            t = np.asarray(s.t_of(base + "power_flux_perpendicular"))
+            d = np.asarray(s[base + "distance_separatrix_midplane"])
+            x = np.repeat(np.nanmean(d[:, (t >= iv[0]) & (t <= iv[1])], axis=1)[:, None], ts.size, axis=1)
+        sel = np.flatnonzero((ts >= col[0]) & ((ts < col[1]) if col[1] is not None else True)
+                             & np.isfinite(y).any(axis=0))
+        if sel.size == 0:
+            raise Unavailable(f"{cam}: no ELM-average bin with data in {col}")
+        return [x[:, k] * 1e3 for k in sel], [y[:, k] for k in sel]
 
-    rows = []
-    for cam in targets:
-        row = {"label": rf"{names.get(cam, cam)}" + "\n" + r"$q_\perp$ [MW m$^{-2}$]",
-               "scale": IR_QPERP_SCALE, "get": getter(cam)}
-        vals = []
-        for s in shots:
-            try:
-                vals.append(np.ravel(row["get"](s)[1]) * IR_QPERP_SCALE)
-            except Unavailable:
-                pass
-        if vals:
-            v = np.concatenate(vals)
-            v = v[np.isfinite(v)]
-            if v.size:
-                row["ylim"] = (min(0, np.percentile(v, 1)), 1.1 * np.percentile(v, 99.5))
-        rows.append(row)
-    return pt.profile_grid(shots, rows, times, r"$R-R_{sep}$ midplane [mm]", color_by=color_by, **kw)
+    fig, axes = plt.subplots(len(targets), len(cols), sharex="col", sharey="row", squeeze=False,
+                             figsize=(3.6 * len(cols) + 0.9 if len(cols) > 1 else 6.2, 2.5 * len(targets) + 0.7))
+    for i, cam in enumerate(targets):
+        top = []
+        for j, col in enumerate(cols):
+            ax = axes[i, j]
+            for s in shots:
+                try:
+                    xs, ys = profiles(s, cam, col)
+                except Unavailable as ex:
+                    pt._warn(s, f"{cam} {col}", ex)
+                    continue
+                c = s.color(color_by)
+                for x, y in zip(xs, ys):
+                    ax.plot(x, y * IR_QPERP_SCALE, ls="none", marker=s.marker, ms=3, color=c, alpha=0.25, mew=0)
+                top.append(np.concatenate([np.asarray(y, float) for y in ys]) * IR_QPERP_SCALE)
+                if average and len(ys) > 1:
+                    m = _mean_on_grid(xs, ys)
+                    if m is not None:
+                        ax.plot(m[0], m[1] * IR_QPERP_SCALE, "-", color=c, lw=1.6)
+            if i == 0:
+                if phase == "time":
+                    ax.set_title(f"t = {col:.2f} s" if not np.ndim(col) else f"t = {col[0]:.2f}-{col[1]:.2f} s",
+                                 fontsize=10)
+                else:
+                    hi = "end" if col[1] is None else f"{col[1] * 1e3:g}"
+                    ax.set_title(("ELM" if phase == "elm" else "inter-ELM") + f": {col[0] * 1e3:g}-{hi} ms after onset",
+                                 fontsize=10)
+            ax.grid(alpha=0.3)
+            ax.axhline(0, color="k", lw=0.5)
+            if j == 0:
+                ax.set_ylabel(names.get(cam, cam) + "\n" + qlabel + r" [MW m$^{-2}$]")
+            if i == len(targets) - 1:
+                ax.set_xlabel(r"$R-R_{sep}$ midplane [mm]")
+        v = np.concatenate(top) if top else np.array([])
+        v = v[np.isfinite(v)]
+        if v.size:
+            axes[i, 0].set_ylim(min(0, np.percentile(v, 1)), 1.1 * np.percentile(v, 99.5))
+    pt._legend(axes[0, -1], shots, line=False)
+    fig.tight_layout()
+    return fig, axes
 
 
 def lp_vs_ir_qperp(shot, times=(0.7, 0.8, 0.9), ir_window=0.005, targets=("inner", "outer")):
