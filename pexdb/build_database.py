@@ -1066,7 +1066,7 @@ BARATRON_LOCATIONS = {"div": "divertor", "45d": "floor_lfs", "tmp": "turbo_pump"
 APG_LOCATIONS = {"div": "divertor", "bot": "floor_lfs", "mic": "main_chamber_lfs", "top": "roof_lfs"}
 
 
-def pressure_locations(obj, locations, t, elm=False):
+def pressure_locations(obj, locations, t):
     """barometry/<gauge type>/<location>/{pressure, time, position/{r, z}} + units, one group per port.
     `locations` = {TCV port tag: database name}; a port without a signal in the struct is skipped."""
     pos = gauge_positions(obj)
@@ -1077,13 +1077,6 @@ def pressure_locations(obj, locations, t, elm=False):
         out[name] = {"pressure": resample(getattr(obj, "p_" + tag), t, 0), "pressure_units": PRESSURE_UNITS,
                      "time": T_FRAMES, "time_units": "s",
                      **({"position": pos[tag]} if tag in pos else {})}
-        if elm:                                            # fast gauges: ELM-synchronised average of the native signal
-            try:
-                blk = elm_block(t, {"pressure": np.asarray(getattr(obj, "p_" + tag), float)}, {"pressure": PRESSURE_UNITS})
-            except ValueError:                             # trace and time stamps of different lengths
-                blk = None
-            if blk is not None:
-                out[name]["elm_average"] = blk
     if not out:
         raise Missing("no pressure signal")
     return out
@@ -1096,7 +1089,7 @@ def d_bar(m):
 
 def d_apg(m):
     a = need_available(get(get(m, "EdgeData"), "APG"), "APG")
-    return pressure_locations(a, APG_LOCATIONS, a.t, elm=True)
+    return pressure_locations(a, APG_LOCATIONS, a.t)
 
 
 def mantis_vpar(c):
@@ -2028,7 +2021,7 @@ def d_pd(m):
     One system per installed photodiode (channels whose line of sight is 'Not Installed' are not saved).
     `photon_count` is in photon/s (units of the source) and is a bin average of the 200 kHz signal (no aliasing),
     on the fast grid; `photon_count_max` is the maximum of the native samples in each bin (the ELM spike);
-    `elm_average/` = ELM-synchronised average of the native signal. `line_of_sight` holds the text `description` and, for the channels in PD_LOS, the poloidal
+    there is no `elm_average`: the fast trace and `elm/time_onset` give any ELM-synchronised average. `line_of_sight` holds the text `description` and, for the channels in PD_LOS, the poloidal
     `first_point` (port) and `second_point` (wall) {r, z} [m], (1,) arrays, read off the layout sketch. Arrays are (t,)."""
     P = get(m, "PDdata")
     t = np.asarray(get(P, "t"), float).ravel()
@@ -2063,9 +2056,6 @@ def d_pd(m):
             "time": T_FRAMES,
             "line_of_sight": {"description": str(los[i - 1]).strip(), **PD_LOS.get(i, {})},
             "spectral_line": {pd_line_name(atom[i - 1], wl[i - 1]): line}}
-        blk = elm_block(t[keep], {"photon_count": y[keep]}, {"photon_count": unit})
-        if blk is not None:
-            out[f"system_{i}"]["elm_average"] = blk
     if not any(isinstance(v, dict) for v in out.values()):
         raise Missing("no installed photodiode has data")
     if skipped:
