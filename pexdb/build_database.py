@@ -1934,20 +1934,32 @@ def d_dss(m):
 
 PD_NOT_INSTALLED = "not installed"
 
-# Photodiode lines of sight in the poloidal plane, (R, Z) [m]: first_point at the port, second_point on the wall (as
-# DSS). Read off the PD layout sketch (pixels scaled on the vessel contour, about 1 cm): the lateral views
-# (PD2, 3, 4, 7, 8) cross at the port, R = 1.217 m; the top-down views (PD1, PD11-18) are drawn as one vertical
-# line, R = 0.822 m, from above the vessel to the lower wall (the small toroidal spread of the real views is not
-# in the sketch). Channels 5, 6 (lower fan) are not installed.
+# Photodiode lines of sight in the poloidal plane, (R, Z) [m], as the DSS: first_point at the port, second_point on the
+# wall (R = PD_WALL_R). Each view is a line through the centre of its port (the views are collimated, the line is
+# their approximate centre):
+#   top-down (PD1, PD11-18): vertical, through the centre of the VIR port (R = 0.88, Z = 0.79), down to the floor;
+#   lateral (PD2, 3, 4 / 7 / 8): through the centre of the bolometer aperture of the same port (UL, ML, DIV), with the
+#   inclination read off the PD layout sketch (about 1 degree): 2 looks down, 3 horizontal, 4 up, 7 horizontal,
+#   8 down. The port of PD8 (bottom lateral) is assumed to be the DIV one.
+# Channels 5, 6 (lower fan of the sketch), 9 and 10 are not installed.
+PD_WALL_R = 0.600
+PD_FLOOR_Z = -0.77
+
+
 def _pd_los(r1, z1, r2, z2):
     return {"first_point": {"r": np.array([r1]), "z": np.array([z1])},     # (1,) arrays: datasets, like the DSS
             "second_point": {"r": np.array([r2]), "z": np.array([z2])}}
 
 
-PD_LOS = {i: _pd_los(0.822, 0.84, 0.822, -0.77) for i in (1, 11, 12, 13, 14, 15, 16, 17, 18)}
-PD_LOS.update({n: _pd_los(1.217, zp, 0.600, zw)
-               for n, zp, zw in ((2, 0.538, 0.388), (3, 0.538, 0.538), (4, 0.538, 0.684),
-                                 (7, 0.083, 0.083), (8, -0.366, -0.516))})
+def _pd_lateral(rp, zp, down_deg):
+    """Line through the port centre (rp, zp) looking `down_deg` degrees below the horizontal, to the wall."""
+    return _pd_los(rp, zp, PD_WALL_R, round(zp - (rp - PD_WALL_R) * np.tan(np.radians(down_deg)), 3))
+
+
+PD_LOS = {i: _pd_los(0.88, 0.79, 0.88, PD_FLOOR_Z) for i in (1, 11, 12, 13, 14, 15, 16, 17, 18)}
+PD_LOS.update({2: _pd_lateral(1.216, 0.455, 13.8), 3: _pd_lateral(1.216, 0.455, 0.0),
+               4: _pd_lateral(1.216, 0.455, -13.2), 7: _pd_lateral(1.216, -0.002, 0.0),
+               8: _pd_lateral(1.168, -0.482, 12.4)})
 
 
 def pd_line_name(atom, wl):
@@ -1968,7 +1980,7 @@ def d_pd(m):
     `photon_count` is in photon/s (units of the source) and is a bin average of the 200 kHz signal (no aliasing),
     on the fast grid; `photon_count_max` is the maximum of the native samples in each bin (the ELM spike);
     there is no `elm_average`: the fast trace and `elm/time_onset` give any ELM-synchronised average. `line_of_sight` holds the text `description` and, for the channels in PD_LOS, the poloidal
-    `first_point` (port) and `second_point` (wall) {r, z} [m], (1,) arrays, read off the layout sketch. Arrays are (t,)."""
+    `first_point` (port) and `second_point` (wall) {r, z} [m], (1,) arrays: a line through the centre of the port (see PD_LOS). Arrays are (t,)."""
     P = get(m, "PDdata")
     t = np.asarray(get(P, "t"), float).ravel()
     names = [n for n in P._fieldnames if re.fullmatch(r"pd\d+", n)]
